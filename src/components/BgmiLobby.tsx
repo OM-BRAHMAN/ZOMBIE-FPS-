@@ -13,6 +13,7 @@ import {
 } from '../game/fpsRules';
 import modeThumbTdm from '../assets/images/mode_thumb_tdm_1796661143894.jpg';
 import modeThumbZombie from '../assets/images/mode_thumb_zombie_1796661146119.jpg';
+import { AndroidAppModalTrigger } from './AndroidAppModal';
 
 interface BgmiLobbyProps {
   career: CareerProfile;
@@ -247,6 +248,8 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
               {touchEnabled ? 'Mobile Touch' : 'PC Mode'}
             </span>
           </div>
+
+          <AndroidAppModalTrigger />
 
           <button
             type="button"

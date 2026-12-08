@@ -48,6 +48,7 @@ import { LoadingScreen } from './components/LoadingScreen';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { BgmiLobby } from './components/BgmiLobby';
 import { LoginAndNameGate, type AuthGateStage } from './components/LoginAndNameGate';
+import { OfflineIndicator } from './components/AndroidAppModal';
 
 const HUD_STORAGE_KEY = 'fps_hud_layout_v1';
 const AUDIO_STORAGE_KEY = 'fps_audio_mix_v1';
@@ -1014,6 +1015,9 @@ export function App() {
 
       {/* Landscape-Only Enforcement Gate (blocks Portrait on phones/compact screens) */}
       <RotateDeviceOverlay visible={isPortraitBlocked} />
+
+      {/* PWA Offline Status Indicator (only visible when network disconnects) */}
+      <OfflineIndicator />
     </main>
   );
 }

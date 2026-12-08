@@ -555,11 +555,32 @@ async function startServer(): Promise<void> {
     });
   });
 
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+  // Direct download route for the migrated Godot 4 Android-ready project ZIP
+  app.get('/api/download/godot4-zip', (_req, res) => {
+    const zipPath = path.resolve(__dirname, 'ZOMBIE-FPS-Godot4-Android.zip');
+    res.download(zipPath, 'ZOMBIE-FPS-Godot4-Android.zip', (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ error: 'ZIP archive not found' });
+      }
+    });
+  });
+
+  // Direct download route for the MOBILE INDIA exact preview game Android APK Builder ZIP
+  app.get('/api/download/mobile-india-apk-zip', (_req, res) => {
+    const zipPath = path.resolve(__dirname, 'MOBILE-INDIA-Android-APK-Builder.zip');
+    res.download(zipPath, 'MOBILE-INDIA-Android-APK-Builder.zip', (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ error: 'APK Builder ZIP archive not found' });
+      }
+    });
+  });
+
   const httpServer = http.createServer(app);
   createMultiplayerServer(httpServer);
 
   const isProd = process.env.NODE_ENV === 'production';
-  const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

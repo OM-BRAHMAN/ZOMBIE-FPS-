@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141a24"/>
+      <stop offset="55%" stop-color="#0b0f17"/>
+      <stop offset="100%" stop-color="#06080d"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+    <linearGradient id="tricolor" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="33%" stop-color="#f97316"/>
+      <stop offset="33.1%" stop-color="#f8fafc"/>
+      <stop offset="66.6%" stop-color="#f8fafc"/>
+      <stop offset="66.7%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed dark tactical plate -->
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <!-- Subtle tactical corner brackets (inside 80% safe zone for maskable compatibility) -->
+  <path d="M96 132 L96 96 L132 96 M380 96 L416 96 L416 132 M96 380 L96 416 L132 416 M380 416 L416 416 L416 380"
+        fill="none" stroke="#f59e0b" stroke-width="8" stroke-linecap="square" opacity="0.7"/>
+  <!-- Crosshair ring -->
+  <circle cx="256" cy="218" r="98" fill="none" stroke="#f59e0b" stroke-width="6" opacity="0.32"/>
+  <line x1="256" y1="100" x2="256" y2="136" stroke="#f59e0b" stroke-width="6" opacity="0.65"/>
+  <line x1="256" y1="300" x2="256" y2="336" stroke="#f59e0b" stroke-width="6" opacity="0.65"/>
+  <line x1="138" y1="218" x2="174" y2="218" stroke="#f59e0b" stroke-width="6" opacity="0.65"/>
+  <line x1="338" y1="218" x2="374" y2="218" stroke="#f59e0b" stroke-width="6" opacity="0.65"/>
+  <!-- Spetsnaz tactical helmet silhouette -->
+  <path d="M180 232 C180 170 214 134 256 134 C298 134 332 170 332 232 L332 268 L180 268 Z"
+        fill="#1e293b" stroke="url(#gold)" stroke-width="10" stroke-linejoin="miter"/>
+  <!-- Visor slit -->
+  <rect x="200" y="196" width="112" height="36" rx="4" fill="#090d14" stroke="#facc15" stroke-width="5"/>
+  <line x1="216" y1="214" x2="296" y2="214" stroke="#38bdf8" stroke-width="8" stroke-linecap="round"/>
+  <!-- Tricolor tactical bar -->
+  <rect x="136" y="294" width="240" height="9" fill="url(#tricolor)"/>
+  <!-- Brand typography -->
+  <text x="256" y="348" text-anchor="middle" font-family="Arial Black, Impact, sans-serif" font-weight="900" font-size="44" letter-spacing="4" fill="url(#gold)">MOBILE</text>
+  <text x="256" y="392" text-anchor="middle" font-family="Arial Black, Impact, sans-serif" font-weight="900" font-size="36" letter-spacing="10" fill="#f8fafc">INDIA</text>
+</svg>
