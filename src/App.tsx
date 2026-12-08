@@ -6,6 +6,7 @@ import {
   clampHudLayout,
   DEFAULT_AUDIO_MIX,
   DEFAULT_CAREER_PROFILE,
+  DEFAULT_GRAPHICS_MODE,
   DEFAULT_HUD_LAYOUT,
   DEFAULT_TOUCH_SENSITIVITY,
   detectIsTouchDevice,
@@ -14,11 +15,13 @@ import {
   INITIAL_MINIMAP_SNAPSHOT,
   PLAYER_MAX_HP,
   recordCareerMatchDelta,
+  sanitizeGraphicsMode,
   sanitizePlayerName,
   sanitizeRoomCode,
   shouldShowRotateOverlay,
   type AudioMixSettings,
   type CareerProfile,
+  type GraphicsModeId,
   type HudLayoutSettings,
   type HudOffset,
   type LobbyCharacterId,
@@ -48,12 +51,15 @@ import { LoginAndNameGate, type AuthGateStage } from './components/LoginAndNameG
 
 const HUD_STORAGE_KEY = 'fps_hud_layout_v1';
 const AUDIO_STORAGE_KEY = 'fps_audio_mix_v1';
+const GRAPHICS_STORAGE_KEY = 'deadly_world_graphics_mode_v1';
 const CAREER_STORAGE_KEY = 'dw_career_profile_v1';
 const GUEST_SESSION_KEY = 'dw_guest_session_v1';
+const TUTORIAL_DONE_KEY = 'mobile_india_tutorial_done_v1';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
   mode: 'solo',
+  activeHandMode: 'weapon',
   weaponId: 'mk_23',
   weaponLabel: 'MK 23',
   weaponRole: 'Heavy Pistol',
@@ -75,6 +81,9 @@ const INITIAL_HUD: HudSnapshot = {
   playerMaxHp: PLAYER_MAX_HP,
   damageFlash: 0,
   grenadeCount: INITIAL_GRENADES,
+  grenadeCooking: false,
+  grenadeFuseLeft: 0,
+  grenadeFuseMax: 5.0,
   medkitCount: INITIAL_MEDKITS,
   isHealingMedkit: false,
   medkitProgress: 0,
@@ -107,6 +116,18 @@ const INITIAL_HUD: HudSnapshot = {
     onlineCount: 0,
     respawning: false,
     killFeed: [],
+  },
+  tutorial: {
+    active: false,
+    step: 'move',
+    stepNumber: 1,
+    totalSteps: 6,
+    badge: 'STEP 1 · MOVEMENT',
+    title: 'AAGE BADHO (MOVE FORWARD)',
+    instruction: 'Aage badhne ke liye W key ya Left Joystick ko aage push karo.',
+    controlHintDesktop: 'Press W / A / S / D to Walk',
+    controlHintMobile: 'Push Left Joystick Forward',
+    highlight: 'move',
   },
   pointerLocked: false,
 };
@@ -150,6 +171,16 @@ function loadSavedCareerProfile(): CareerProfile {
   }
 }
 
+function loadSavedGraphicsMode(): GraphicsModeId {
+  try {
+    const raw = window.localStorage.getItem(GRAPHICS_STORAGE_KEY);
+    if (!raw) return DEFAULT_GRAPHICS_MODE;
+    return sanitizeGraphicsMode(raw);
+  } catch {
+    return DEFAULT_GRAPHICS_MODE;
+  }
+}
+
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FpsEngine | null>(null);
@@ -169,6 +200,7 @@ export function App() {
   });
 
   const [audioMix, setAudioMix] = useState<AudioMixSettings>(() => loadSavedAudioMix());
+  const [graphicsMode, setGraphicsMode] = useState<GraphicsModeId>(() => loadSavedGraphicsMode());
   const [career, setCareer] = useState<CareerProfile>(() => loadSavedCareerProfile());
   const [selectedLobbyMode, setSelectedLobbyMode] = useState<LobbyModeId>(() => {
     if (typeof window === 'undefined') return 'solo';
@@ -338,6 +370,16 @@ export function App() {
     }
   }, [audioMix]);
 
+  // Persist & apply 5-tier anti-blur Graphics Mode (Low / Normal / Max / Ultra / Advanced)
+  useEffect(() => {
+    engineRef.current?.setGraphicsMode(graphicsMode);
+    try {
+      window.localStorage.setItem(GRAPHICS_STORAGE_KEY, graphicsMode);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [graphicsMode]);
+
   // Monitor viewport orientation & pointer capabilities for landscape enforcement + device auto-detection
   useEffect(() => {
     const updateViewportAndDevice = () => {
@@ -379,6 +421,7 @@ export function App() {
       setHud(snapshot);
     });
     engine.setAudioMix(loadSavedAudioMix());
+    engine.setGraphicsMode(loadSavedGraphicsMode());
     const initialCareer = loadSavedCareerProfile();
     engine.setLobbyCharacter(initialCareer.characterId);
     engine.setLobbyOutfit(initialCareer.outfitId);
@@ -453,6 +496,21 @@ export function App() {
     setLoadingDone(true);
   }, []);
 
+  const handleStartTutorial = useCallback(() => {
+    setEditingHud(false);
+    setSettingsOpen(false);
+    setMultiplayerOpen(false);
+    lastTrackedStatsRef.current = { kills: 0, headshots: 0 };
+    engineRef.current?.selectWeapon(career.primaryWeapon);
+    engineRef.current?.startTutorialMode();
+    if (probeDeviceIsMobile()) {
+      const orientation = screen.orientation as unknown as {
+        lock?: (mode: string) => Promise<void>;
+      };
+      orientation?.lock?.('landscape')?.catch?.(() => {});
+    }
+  }, [career.primaryWeapon]);
+
   const handleStart = useCallback(() => {
     setEditingHud(false);
     setSettingsOpen(false);
@@ -460,7 +518,23 @@ export function App() {
     lastTrackedStatsRef.current = { kills: 0, headshots: 0 };
     setCareer((c) => recordCareerMatchDelta(c, { killsAdded: 0, headshotsAdded: 0, waveReached: 1, matchStarted: true }));
     engineRef.current?.selectWeapon(career.primaryWeapon);
-    engineRef.current?.startSoloMode();
+    // First-time play launches direct Main Map + Interactive Zombie Tutorial (flows automatically into Wave 1!)
+    let tutorialAlreadyDone = false;
+    try {
+      tutorialAlreadyDone = window.localStorage.getItem(TUTORIAL_DONE_KEY) === '1';
+    } catch {
+      tutorialAlreadyDone = false;
+    }
+    if (!tutorialAlreadyDone) {
+      try {
+        window.localStorage.setItem(TUTORIAL_DONE_KEY, '1');
+      } catch {
+        // Ignore storage errors
+      }
+      engineRef.current?.startTutorialMode();
+    } else {
+      engineRef.current?.startSoloMode();
+    }
     // Best-effort landscape orientation lock on mobile touch devices
     if (probeDeviceIsMobile()) {
       const orientation = screen.orientation as unknown as {
@@ -677,12 +751,25 @@ export function App() {
     engineRef.current?.selectWeapon(id);
   }, []);
 
+  const handleSelectKnife = useCallback(() => {
+    engineRef.current?.selectKnife();
+  }, []);
+
   const handleThrowGrenade = useCallback(() => {
     engineRef.current?.throwGrenade();
   }, []);
 
   const handleUseMedkit = useCallback(() => {
     engineRef.current?.useMedkit();
+  }, []);
+
+  const handleSkipTutorial = useCallback(() => {
+    try {
+      window.localStorage.setItem(TUTORIAL_DONE_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    engineRef.current?.skipTutorial();
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -794,8 +881,10 @@ export function App() {
         onRestoreHudVisibility={handleRestoreHudVisibility}
         onPause={handlePause}
         onSelectWeapon={handleSelectWeapon}
+        onSelectKnife={handleSelectKnife}
         onThrowGrenade={handleThrowGrenade}
         onUseMedkit={handleUseMedkit}
+        onSkipTutorial={handleSkipTutorial}
         onDragOffset={handleDragHudOffset}
       />
 
@@ -837,6 +926,7 @@ export function App() {
           accountEmail={firebaseUser?.email ?? null}
           onSelectMode={setSelectedLobbyMode}
           onStartSelectedMode={handleStartSelectedMode}
+          onStartTutorial={handleStartTutorial}
           onOpenMultiplayerRooms={() => {
             setSettingsOpen(false);
             setMultiplayerOpen(true);
@@ -859,6 +949,7 @@ export function App() {
           touchEnabled={touchEnabled}
           detectedDevice={detectedIsMobile ? 'mobile' : 'pc'}
           audioMix={audioMix}
+          graphicsMode={graphicsMode}
           touchSensitivity={touchSensitivity}
           hudLayout={hudLayout}
           settingsOpen={settingsOpen}
@@ -878,6 +969,7 @@ export function App() {
           onReturnTitle={handleReturnTitle}
           onToggleTouch={handleToggleTouch}
           onToggleMute={handleToggleMute}
+          onChangeGraphicsMode={setGraphicsMode}
           onChangeSfxVolume={handleChangeSfxVolume}
           onChangeMusicVolume={handleChangeMusicVolume}
           onOpenHudEditor={handleOpenHudEditorFromPause}

@@ -24,8 +24,10 @@ interface GameHudProps {
   onRestoreHudVisibility: () => void;
   onPause: () => void;
   onSelectWeapon: (id: WeaponId) => void;
+  onSelectKnife: () => void;
   onThrowGrenade: () => void;
   onUseMedkit: () => void;
+  onSkipTutorial: () => void;
   onDragOffset: (slot: 'weapons' | 'vitals', next: HudOffset) => void;
 }
 
@@ -96,8 +98,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   onRestoreHudVisibility,
   onPause,
   onSelectWeapon,
+  onSelectKnife,
   onThrowGrenade,
   onUseMedkit,
+  onSkipTutorial,
   onDragOffset,
 }) => {
   const dragRef = useRef<{
@@ -178,18 +182,25 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   const spreadPx = hud.isAds ? 4 : hud.isSprinting ? 14 : 9;
   const isHeadshotFlash = hud.headshotMarkerTimer > 0;
-  const isOutOfAmmo = hud.bullets === 0 && hud.ammo === 0;
+  const isOutOfAmmo = hud.activeHandMode === 'weapon' && hud.bullets === 0 && hud.ammo === 0;
 
   // Live BGMI-style top-center compass strip heading
   const headingDeg = computeCompassHeadingDeg(hud.minimap.playerYaw);
   const compassTicks = getCompassWindowTicks(headingDeg, 75);
-  const fireModeLabel = hud.isReloading
-    ? `RELOADING ${Math.round(hud.reloadProgress * 100)}%`
-    : isOutOfAmmo
-      ? 'EMPTY'
-      : hud.weaponId === 'kriss'
-        ? 'AUTO'
-        : 'SINGLE';
+  const fireModeLabel =
+    hud.activeHandMode === 'knife'
+      ? 'MELEE SLASH'
+      : hud.activeHandMode === 'grenade'
+        ? hud.grenadeCooking
+          ? `COOKING ${hud.grenadeFuseLeft.toFixed(1)}s`
+          : 'HOLD/CLICK FIRE · 5s'
+        : hud.isReloading
+          ? `RELOADING ${Math.round(hud.reloadProgress * 100)}%`
+          : isOutOfAmmo
+            ? 'EMPTY'
+            : hud.weaponId === 'kriss'
+              ? 'AUTO'
+              : 'SINGLE';
 
   return (
     <div className="fixed inset-0 z-30 pointer-events-none select-none">
@@ -382,38 +393,84 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </span>
                 </div>
 
-                {/* Live Multiplayer Kill Feed (up to 4 latest eliminations) */}
+                {/* Live Multiplayer Kill Feed (fade-in on arrival, slide-out on expiry/overflow) */}
                 {hud.multiplayer.killFeed.length > 0 && (
                   <div
                     data-testid="hud-mp-killfeed"
-                    className="flex flex-col gap-0.5 mt-0.5 max-w-[260px]"
+                    aria-live="polite"
+                    className="flex flex-col mt-1 w-max max-w-[300px]"
                   >
-                    {hud.multiplayer.killFeed.slice(0, 4).map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="px-1.5 py-0.5 text-[10px] font-hud-mono leading-tight border-l-2 border-amber-400 truncate"
-                        style={{ backgroundColor: 'rgba(12, 16, 22, 0.74)' }}
-                      >
-                        <span
-                          className={
-                            entry.attackerTeam === 'red' ? 'text-red-300 font-bold' : 'text-sky-300 font-bold'
-                          }
+                    {hud.multiplayer.killFeed.map((entry) => {
+                      const isRedAttacker = entry.attackerTeam === 'red';
+                      const accentColor = entry.headshot
+                        ? '#f59e0b'
+                        : isRedAttacker
+                          ? '#ef4444'
+                          : '#38bdf8';
+                      const weaponLabel =
+                        entry.weapon === 'grenade'
+                          ? 'FRAG'
+                          : entry.weapon === 'kriss'
+                            ? 'KRISS'
+                            : entry.weapon.replace('_', ' ').toUpperCase();
+
+                      return (
+                        <div
+                          key={entry.id}
+                          data-testid="hud-killfeed-item"
+                          data-state={entry.exiting ? 'exiting' : 'entering'}
+                          className={`mb-1 flex items-center gap-1.5 px-2 py-1 text-[10px] font-hud-mono leading-none border border-white/10 shadow-md ${
+                            entry.exiting ? 'killfeed-item-exit' : 'killfeed-item-enter'
+                          }`}
+                          style={{
+                            borderLeftWidth: '3px',
+                            borderLeftColor: accentColor,
+                            background: entry.headshot
+                              ? 'linear-gradient(90deg, rgba(48, 28, 8, 0.88) 0%, rgba(12, 16, 22, 0.78) 100%)'
+                              : 'linear-gradient(90deg, rgba(13, 18, 26, 0.88) 0%, rgba(13, 18, 26, 0.66) 100%)',
+                          }}
                         >
-                          {entry.attackerName}
-                        </span>
-                        <span className="text-amber-300 mx-1">
-                          [{entry.weapon === 'grenade' ? 'FRAG' : entry.weapon.toUpperCase()}
-                          {entry.headshot ? ' HS' : ''}]
-                        </span>
-                        <span
-                          className={
-                            entry.victimTeam === 'red' ? 'text-red-200' : 'text-sky-200'
-                          }
-                        >
-                          {entry.victimName}
-                        </span>
-                      </div>
-                    ))}
+                          <span
+                            className={`truncate max-w-[92px] font-bold tracking-wide ${
+                              isRedAttacker ? 'text-red-300' : 'text-sky-300'
+                            }`}
+                          >
+                            {entry.attackerName}
+                          </span>
+
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider shrink-0 ${
+                              entry.headshot
+                                ? 'bg-amber-400/20 text-amber-300 border border-amber-400/50'
+                                : 'bg-white/10 text-stone-200 border border-white/15'
+                            }`}
+                          >
+                            <span>{weaponLabel}</span>
+                            {entry.headshot && (
+                              <svg
+                                viewBox="0 0 16 16"
+                                className="w-2.5 h-2.5 text-amber-300 shrink-0"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                aria-label="Headshot"
+                              >
+                                <circle cx="8" cy="8" r="4.5" />
+                                <path d="M8 1.5v2.5M8 12v2.5M1.5 8H4M12 8h2.5" />
+                              </svg>
+                            )}
+                          </span>
+
+                          <span
+                            className={`truncate max-w-[92px] ${
+                              entry.victimTeam === 'red' ? 'text-red-200/90' : 'text-sky-200/90'
+                            }`}
+                          >
+                            {entry.victimName}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -459,7 +516,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     className="px-2 py-1 border border-amber-400/40 font-display font-bold text-[10px] sm:text-xs uppercase tracking-wider text-amber-300 flex items-center"
                     style={{ backgroundColor: 'rgba(16, 20, 26, 0.72)' }}
                   >
-                    W{hud.wave}
+                    {hud.tutorial.active ? 'TUTORIAL' : `W${hud.wave}`}
                   </div>
                 </div>
 
@@ -471,7 +528,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         className="px-1.5 py-0.5 border border-white/50 font-display text-[10px] font-bold tracking-[0.16em] uppercase text-white/90 hud-text-shadow"
                         style={{ backgroundColor: 'rgba(16, 20, 26, 0.36)' }}
                       >
-                        DEADLY WORLD
+                        MOBILE INDIA
                       </div>
                       {(hud.isAds || hud.isCrouching) && (
                         <span className="font-hud-mono text-[10px] font-bold text-amber-300 hud-text-shadow uppercase">
@@ -578,6 +635,84 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               )}
 
+              {/* Interactive Step-by-Step Combat Tutorial Guide Banner */}
+              {hud.tutorial.active && (
+                <div
+                  data-testid="hud-tutorial-banner"
+                  data-tutorial-step={hud.tutorial.step}
+                  className="pointer-events-auto w-[310px] sm:w-[440px] lg:w-[500px] border px-3.5 py-2.5 shadow-2xl"
+                  style={{
+                    backgroundColor: 'rgba(10, 14, 21, 0.92)',
+                    borderColor:
+                      hud.tutorial.step === 'complete'
+                        ? 'rgba(52, 211, 153, 0.85)'
+                        : 'rgba(250, 204, 21, 0.82)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span
+                      data-testid="hud-tutorial-badge"
+                      className="font-hud-mono text-[10px] font-extrabold uppercase tracking-[0.16em]"
+                      style={{
+                        color: hud.tutorial.step === 'complete' ? '#34d399' : '#facc15',
+                      }}
+                    >
+                      {hud.tutorial.badge} ({hud.tutorial.stepNumber}/{hud.tutorial.totalSteps})
+                    </span>
+                    {hud.tutorial.step !== 'complete' && (
+                      <button
+                        type="button"
+                        data-testid="btn-skip-tutorial"
+                        onPointerDown={(e) => fireHudTap('skip_tutorial', onSkipTutorial, e, true)}
+                        onClick={(e) => fireHudTap('skip_tutorial', onSkipTutorial, e, false)}
+                        className="px-2 py-0.5 border border-white/25 bg-white/10 hover:border-amber-400 text-[9px] font-hud-mono font-bold uppercase tracking-wider text-stone-200 hover:text-amber-300 transition-colors"
+                      >
+                        Skip -&gt; Wave 1
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    data-testid="hud-tutorial-title"
+                    className="font-display text-sm sm:text-base font-extrabold uppercase tracking-wider text-white leading-tight"
+                  >
+                    {hud.tutorial.title}
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-stone-200 mt-0.5 leading-snug">
+                    {hud.tutorial.instruction}
+                  </p>
+
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <span className="px-2 py-0.5 bg-amber-400/15 border border-amber-400/45 font-hud-mono text-[10px] font-bold text-amber-200">
+                      {touchEnabled
+                        ? hud.tutorial.controlHintMobile
+                        : hud.tutorial.controlHintDesktop}
+                    </span>
+                    <div className="flex items-center gap-1" aria-hidden="true">
+                      {[1, 2, 3, 4, 5, 6].map((idx) => {
+                        const done =
+                          hud.tutorial.step === 'complete' || idx < hud.tutorial.stepNumber;
+                        const current =
+                          hud.tutorial.step !== 'complete' && idx === hud.tutorial.stepNumber;
+                        return (
+                          <span
+                            key={idx}
+                            className="h-1.5 w-3.5"
+                            style={{
+                              backgroundColor: done
+                                ? '#34d399'
+                                : current
+                                  ? '#facc15'
+                                  : 'rgba(255,255,255,0.2)',
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Supply Pickup Toast */}
               {hud.pickupToast && (
                 <div
@@ -596,6 +731,62 @@ export const GameHud: React.FC<GameHudProps> = ({
                   }}
                 >
                   {hud.pickupToast.label}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* BGMI-Style Live 5.0-Second Grenade Countdown Ring (Cooking in Hand or Armed in Flight) */}
+          {(hud.grenadeFuseLeft > 0 || hud.activeHandMode === 'grenade') && !editingHud && (
+            <div
+              data-testid="hud-grenade-timer"
+              className="fixed left-1/2 top-[60%] -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-1 pointer-events-none"
+            >
+              {hud.grenadeFuseLeft > 0 ? (
+                <div className="relative w-16 h-16 flex items-center justify-center">
+                  <svg viewBox="0 0 64 64" className="w-16 h-16 -rotate-90" aria-hidden="true">
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r="26"
+                      fill="rgba(12, 16, 22, 0.78)"
+                      stroke="rgba(255, 255, 255, 0.2)"
+                      strokeWidth="4.5"
+                    />
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r="26"
+                      fill="none"
+                      stroke={hud.grenadeFuseLeft <= 1.5 ? '#ef4444' : '#f59e0b'}
+                      strokeWidth="4.5"
+                      strokeLinecap="round"
+                      strokeDasharray={163.36}
+                      strokeDashoffset={
+                        163.36 *
+                        (1 - Math.max(0, Math.min(1, hud.grenadeFuseLeft / Math.max(0.1, hud.grenadeFuseMax))))
+                      }
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center leading-none">
+                    <span
+                      data-testid="hud-grenade-seconds"
+                      className="font-hud-mono text-base font-black hud-text-shadow"
+                      style={{ color: hud.grenadeFuseLeft <= 1.5 ? '#fca5a5' : '#fde047' }}
+                    >
+                      {hud.grenadeFuseLeft.toFixed(1)}s
+                    </span>
+                    <span className="font-hud-mono text-[8px] font-bold uppercase tracking-wider text-stone-200 mt-0.5">
+                      {hud.grenadeCooking ? 'COOKING' : 'FUSE'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="px-3 py-1 border border-amber-400/75 font-hud-mono text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-amber-200 shadow-lg"
+                  style={{ backgroundColor: 'rgba(12, 16, 22, 0.85)' }}
+                >
+                  V40 MINI IN HAND · HOLD/CLICK FIRE TO THROW (5.0s)
                 </div>
               )}
             </div>
@@ -879,10 +1070,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 )}
               </button>
 
-              {/* 3 Horizontal BGMI-style Weapon Silhouette Cards */}
-              <div className="flex items-center gap-1.5 lg:gap-2">
+              {/* 3 Firearm Silhouette Cards + Slot 4 Combat Knife Card */}
+              <div className="flex items-center gap-1 lg:gap-1.5">
                 {WEAPON_CONFIGS.map((w) => {
-                  const active = hud.weaponId === w.id;
+                  const active = hud.activeHandMode === 'weapon' && hud.weaponId === w.id;
                   const wAmmo = hud.weaponAmmoMap[w.id];
                   const isDry = wAmmo.bullets === 0 && wAmmo.ammo === 0;
                   return (
@@ -901,7 +1092,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         if (editingHud) return;
                         fireHudTap(`weapon_${w.id}`, () => onSelectWeapon(w.id), e, false);
                       }}
-                      className="relative w-[104px] lg:w-[138px] h-[46px] lg:h-[56px] px-1.5 lg:px-2 py-1 flex flex-col justify-between transition-colors touch-none overflow-hidden"
+                      className="relative w-[92px] lg:w-[122px] h-[46px] lg:h-[56px] px-1.5 lg:px-2 py-1 flex flex-col justify-between transition-colors touch-none overflow-hidden"
                       style={{
                         background: active
                           ? 'linear-gradient(180deg, rgba(250, 204, 21, 0.22) 0%, rgba(14, 18, 24, 0.82) 100%)'
@@ -920,7 +1111,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         >
                           {w.slot}
                         </span>
-                        <span className="font-display font-bold uppercase tracking-wider truncate max-w-[74px] lg:max-w-[100px] opacity-85">
+                        <span className="font-display font-bold uppercase tracking-wider truncate max-w-[66px] lg:max-w-[90px] opacity-85">
                           {w.label}
                         </span>
                       </div>
@@ -952,13 +1143,73 @@ export const GameHud: React.FC<GameHudProps> = ({
                     </button>
                   );
                 })}
+
+                {/* Slot 4: Tactical Combat Knife (Auto-Equips When Gun Ammo Runs Out) */}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hud.activeHandMode === 'knife'}
+                  aria-label="Equip Combat Knife (Slot 4)"
+                  tabIndex={-1}
+                  data-testid="weapon-slot-knife"
+                  onPointerDown={(e) => {
+                    if (editingHud) return;
+                    fireHudTap('weapon_knife', onSelectKnife, e, true);
+                  }}
+                  onClick={(e) => {
+                    if (editingHud) return;
+                    fireHudTap('weapon_knife', onSelectKnife, e, false);
+                  }}
+                  className="relative w-[68px] lg:w-[86px] h-[46px] lg:h-[56px] px-1.5 py-1 flex flex-col justify-between transition-colors touch-none overflow-hidden"
+                  style={{
+                    background:
+                      hud.activeHandMode === 'knife'
+                        ? 'linear-gradient(180deg, rgba(250, 204, 21, 0.25) 0%, rgba(14, 18, 24, 0.85) 100%)'
+                        : 'rgba(14, 18, 24, 0.62)',
+                    border:
+                      hud.activeHandMode === 'knife' || hud.tutorial.highlight === 'knife'
+                        ? '1.5px solid #facc15'
+                        : '1px solid rgba(255, 255, 255, 0.22)',
+                    color: hud.activeHandMode === 'knife' ? '#ffffff' : '#e2e8f0',
+                  }}
+                >
+                  <div className="w-full flex items-center justify-between text-[9px] lg:text-[10px] leading-none">
+                    <span
+                      className="font-hud-mono font-bold"
+                      style={{
+                        color: hud.activeHandMode === 'knife' ? '#fde047' : 'rgba(255,255,255,0.6)',
+                      }}
+                    >
+                      4
+                    </span>
+                    <span className="font-display font-bold uppercase tracking-wider opacity-90">
+                      KNIFE
+                    </span>
+                  </div>
+                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none pt-1">
+                    <svg
+                      viewBox="0 0 64 24"
+                      className="w-[46px] lg:w-[58px] h-[16px] lg:h-[20px]"
+                      fill="currentColor"
+                      style={{ opacity: hud.activeHandMode === 'knife' ? 0.98 : 0.72 }}
+                      aria-hidden="true"
+                    >
+                      <path d="M5 14h15v-4H5c-1.5 0-2.5 1-2.5 2s1 2 2.5 2z" />
+                      <rect x="20" y="7" width="3.5" height="10" rx="1" />
+                      <path d="M24 9.5h26l10 3.2-6 3.3H24V9.5z" />
+                    </svg>
+                  </div>
+                  <div className="relative z-10 w-full flex items-center justify-between leading-none font-hud-mono text-[9px] font-bold text-amber-300">
+                    <span>MELEE</span>
+                  </div>
+                </button>
               </div>
 
-              {/* BGMI Circular Frag Grenade Slot (Right of weapon deck) */}
+              {/* BGMI Circular V40 Mini Frag Grenade Slot (Right of weapon deck) */}
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label={`Throw Frag Grenade (${hud.grenadeCount} remaining)`}
+                aria-label={`Equip V40 Frag Grenade (${hud.grenadeCount} remaining)`}
                 data-testid="btn-grenade"
                 onPointerDown={(e) => {
                   if (editingHud) return;
@@ -970,11 +1221,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                 }}
                 className="relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0"
                 style={{
-                  backgroundColor: 'rgba(14, 18, 24, 0.68)',
+                  backgroundColor:
+                    hud.activeHandMode === 'grenade'
+                      ? 'rgba(245, 158, 11, 0.36)'
+                      : 'rgba(14, 18, 24, 0.68)',
                   borderColor:
-                    hud.grenadeCount > 0
-                      ? 'rgba(250, 204, 21, 0.72)'
-                      : 'rgba(255, 255, 255, 0.25)',
+                    hud.activeHandMode === 'grenade' || hud.tutorial.highlight === 'grenade'
+                      ? '#facc15'
+                      : hud.grenadeCount > 0
+                        ? 'rgba(250, 204, 21, 0.72)'
+                        : 'rgba(255, 255, 255, 0.25)',
                   opacity: hud.grenadeCount === 0 ? 0.5 : 1,
                 }}
               >
@@ -1052,7 +1308,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 data-testid="pc-control-hint"
                 className="font-hud-mono text-[10px] text-stone-200/90 hud-text-shadow whitespace-nowrap pointer-events-none"
               >
-                Click Arena to Lock Mouse · WASD Move · LMB Fire · RMB Scope · R Reload · G Grenade · Q Medkit · 1-3 Guns
+                Click Arena to Lock Mouse · WASD Move · LMB Fire · RMB Scope · R Reload · G Grenade (5s) · 4/V Knife · Q Medkit
               </div>
             )}
           </div>

@@ -1,40 +1,42 @@
-extends Spatial
+extends Node3D
 
-export(NodePath) var feet;
-export(NodePath) var character;
+@export var feet : RayCast3D
+@export var character : CharacterBody3D
 
-var footsteep_timer : float = 0;
-var footsteep_speed : float = 0.5;
-var footsteep_list : Dictionary = {};
-
-var dont_repeat : int = 0;
+var footsteep_timer : float = 0.0
+var footsteep_speed : float = 0.5
+var footsteep_list : Dictionary = {}
+var dont_repeat : int = 0
 
 func _ready() -> void:
-	randomize();
+	randomize()
 	
-	feet = get_node(feet);
-	character = get_node(character);
+	if feet == null:
+		feet = get_node_or_null("../feet") as RayCast3D
+	if character == null:
+		character = get_parent() as CharacterBody3D
 	
-	for audio in get_child_count():
-		footsteep_list[get_child(audio).name] = get_child(audio);
+	for child in get_children():
+		footsteep_list[child.name] = child
 
-func _process(_delta) -> void:
-	if footsteep_timer <= 0:
-		if character.direction:
+func _process(delta : float) -> void:
+	if character == null or feet == null:
+		return
+	
+	if footsteep_timer <= 0.0:
+		if character.direction != Vector3.ZERO:
 			if feet.is_colliding():
-				var collider = feet.get_collider();
-				var groups = collider.get_groups();
-				
-				for g in groups:
-					if footsteep_list.has(g):
-						var footsteep_node = footsteep_list[g];
-						
-						if footsteep_node.get_child_count() > 0:
-							var audio = randi() % footsteep_node.get_child_count();
-							
-							footsteep_node.get_child(audio).play();
-							
-							footsteep_timer = 1 - (0.06 * character.n_speed);
-							break
+				var collider : Object = feet.get_collider()
+				if collider != null and collider is Node:
+					var groups : Array[StringName] = collider.get_groups()
+					for g in groups:
+						var g_name : String = String(g)
+						if footsteep_list.has(g_name):
+							var footsteep_node : Node = footsteep_list[g_name]
+							if footsteep_node.get_child_count() > 0:
+								var audio_idx : int = randi() % footsteep_node.get_child_count()
+								footsteep_node.get_child(audio_idx).play()
+								footsteep_timer = maxf(0.18, 1.0 - (0.06 * character.n_speed))
+								break
 	else:
-		footsteep_timer -= _delta;
+		footsteep_timer -= delta

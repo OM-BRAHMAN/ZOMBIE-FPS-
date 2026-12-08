@@ -456,6 +456,95 @@ export class FpsAudioEngine {
     osc.stop(now + 0.56);
   }
 
+  public playGrenadePinPull(): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    // Crisp metallic ring snap + spring spoon ping
+    const freqs = [1650, 2320];
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + idx * 0.045;
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.62, t + 0.06);
+      gain.gain.setValueAtTime(0.18, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+      osc.connect(gain);
+      gain.connect(bus);
+      osc.start(t);
+      osc.stop(t + 0.08);
+    });
+  }
+
+  public playKnifeDraw(): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(980, now);
+    osc.frequency.exponentialRampToValueAtTime(2480, now + 0.14);
+    gain.gain.setValueAtTime(0.13, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(bus);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  public playKnifeSlash(): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    // Air-whoosh filtered white noise burst + steel edge sweep
+    const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * 0.16));
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.frequency.exponentialRampToValueAtTime(380, now + 0.15);
+    filter.Q.value = 1.6;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.32, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(bus);
+    noise.start(now);
+  }
+
+  public playTutorialStepComplete(): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    [587.33, 880, 1174.66].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + i * 0.06;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.14, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(gain);
+      gain.connect(bus);
+      osc.start(t);
+      osc.stop(t + 0.17);
+    });
+  }
+
   private synthShot(baseFreq: number): void {
     const target = this.getSfxTarget();
     if (!target) return;

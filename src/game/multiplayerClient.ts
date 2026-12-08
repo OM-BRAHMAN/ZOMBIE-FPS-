@@ -29,6 +29,8 @@ export interface KillFeedEntry {
   weapon: string;
   headshot: boolean;
   timestamp: number;
+  exiting?: boolean;
+  exitStartedAt?: number;
 }
 
 export interface RoomInitEvent {
@@ -56,6 +58,7 @@ export interface RemoteGrenadeEvent {
   vx: number;
   vy: number;
   vz: number;
+  fuseRemaining?: number;
 }
 
 export interface MultiplayerCallbacks {
@@ -281,7 +284,7 @@ export class MultiplayerClient {
     this.send({ type: 'player:shoot', weaponId, tx, ty, tz });
   }
 
-  public sendPlayerHit(targetId: string, weaponId: WeaponId, headshot: boolean): void {
+  public sendPlayerHit(targetId: string, weaponId: WeaponId | 'knife', headshot: boolean): void {
     this.send({ type: 'player:hit', targetId, weaponId, headshot });
   }
 
@@ -293,6 +296,7 @@ export class MultiplayerClient {
     vx: number;
     vy: number;
     vz: number;
+    fuseRemaining?: number;
   }): void {
     this.send({ type: 'player:grenade', ...ev });
   }

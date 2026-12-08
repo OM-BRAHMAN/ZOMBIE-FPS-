@@ -1,19 +1,17 @@
 extends ColorRect
 
-export  var fade_time : float = 1
-onready var timer : Node = $timer;
+@export var fade_time : float = 1.0
+@onready var timer : Timer = $timer
 
 func _ready() -> void:
-	timer.wait_time = fade_time;
-	timer.one_shot = true;
+	timer.wait_time = maxf(fade_time, 0.01)
+	timer.one_shot = true
+	timer.timeout.connect(queue_free)
 	timer.start()
-	
-	timer.connect("timeout", self, "queue_free")
 
-func _process(_delta) -> void:
-	_fade();
+func _process(_delta : float) -> void:
+	_fade()
 
 func _fade() -> void:
-	rect_scale = get_viewport().size;
-	
-	modulate.a = timer.time_left;
+	size = get_viewport().get_visible_rect().size
+	modulate.a = clampf(timer.time_left / maxf(fade_time, 0.01), 0.0, 1.0)

@@ -23,6 +23,7 @@ interface BgmiLobbyProps {
   accountEmail: string | null;
   onSelectMode: (mode: LobbyModeId) => void;
   onStartSelectedMode: () => void;
+  onStartTutorial: () => void;
   onOpenMultiplayerRooms: () => void;
   onOpenSettings: () => void;
   onSelectCharacter: (characterId: LobbyCharacterId) => void;
@@ -45,6 +46,7 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
   accountEmail,
   onSelectMode,
   onStartSelectedMode,
+  onStartTutorial,
   onOpenMultiplayerRooms,
   onOpenSettings,
   onSelectCharacter,
@@ -358,6 +360,23 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
           </div>
         </button>
 
+        {/* TRAINING TUTORIAL QUICK BUTTON */}
+        <button
+          type="button"
+          data-testid="btn-start-tutorial"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            setDrawer('none');
+            onStartTutorial();
+          }}
+          className="tactical-btn w-full h-[34px] lg:h-[38px] px-3 border border-emerald-400/55 bg-emerald-950/75 hover:bg-emerald-900/85 text-emerald-200 font-display text-xs lg:text-sm font-bold uppercase tracking-[0.14em] transition-colors flex items-center justify-between"
+        >
+          <span>Combat Tutorial</span>
+          <span className="font-hud-mono text-[9px] lg:text-[10px] text-emerald-300">
+            PRACTICE -&gt; W1
+          </span>
+        </button>
+
         {/* ICONIC BGMI GOLDEN YELLOW START BUTTON */}
         <button
           type="button"
@@ -372,7 +391,7 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
         >
           <span>START</span>
           <span className="font-hud-mono text-[9px] lg:text-[10px] font-bold tracking-[0.16em] text-stone-900/85 mt-0.5">
-            {isMpMode ? `DEPLOY ${activeRoomCode}` : 'LAUNCH SOLO MATCH'}
+            {isMpMode ? `DEPLOY ${activeRoomCode}` : 'MAIN MAP · ZOMBIE MODE'}
           </span>
         </button>
       </div>
@@ -477,13 +496,13 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
 
       <div className="fixed right-3 bottom-2.5 lg:right-6 lg:bottom-5 z-10 text-right pointer-events-none">
         <div className="font-display text-xs lg:text-base font-bold uppercase tracking-[0.18em] text-white hud-text-shadow leading-none">
-          DEADLY <span className="text-amber-400">WORLD</span>
+          MOBILE <span className="text-amber-400">INDIA</span>
         </div>
         <div
           data-testid="creator-credit"
           className="font-display text-[10px] lg:text-xs font-bold uppercase tracking-[0.2em] text-amber-400 hud-text-shadow mt-0.5 whitespace-nowrap"
         >
-          MADE BY OM BRAHMAN
+          OM GAMES · MADE BY OM BRAHMAN
         </div>
       </div>
 

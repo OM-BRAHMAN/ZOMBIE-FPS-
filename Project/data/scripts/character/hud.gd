@@ -1,33 +1,45 @@
 extends CanvasLayer
 
-export(NodePath) var weapon;
-export(NodePath) var weapon_hud;
-export(NodePath) var crosshair;
+@export var weapon : Node3D
+@export var weapon_hud : Node2D
+@export var crosshair : Node2D
 
-func _ready():
-	weapon = get_node(weapon);
-	weapon_hud = get_node(weapon_hud);
-	crosshair = get_node(crosshair);
+func _ready() -> void:
+	if weapon == null:
+		weapon = get_node_or_null("../weapons") as Node3D
+	if weapon_hud == null:
+		weapon_hud = get_node_or_null("weapon_hud") as Node2D
+	if crosshair == null:
+		crosshair = get_node_or_null("crosshair") as Node2D
 
-func _process(_delta) -> void:
+func _process(_delta : float) -> void:
 	_weapon_hud()
 	_crosshair()
 
 func _weapon_hud() -> void:
-	var off = Vector2(180, 80);
-	weapon_hud.position = get_viewport().size - off;
+	if weapon == null or weapon_hud == null:
+		return
+	if weapon.arsenal.is_empty():
+		return
 	
-	weapon_hud.get_node("name").text = str(weapon.arsenal.values()[weapon.current].name);
-	weapon_hud.get_node("bullets").text = str(weapon.arsenal.values()[weapon.current].bullets);
-	weapon_hud.get_node("ammo").text = str(weapon.arsenal.values()[weapon.current].ammo);
+	var vp_size : Vector2 = get_viewport().get_visible_rect().size
+	var off : Vector2 = Vector2(180.0, 80.0)
+	weapon_hud.position = vp_size - off
 	
-	# Color
-	if weapon.arsenal.values()[weapon.current].bullets < (weapon.arsenal.values()[weapon.current].max_bullets/4):
-		weapon_hud.get_node("bullets").add_color_override("font_color", Color("#ff0000"));
-	elif weapon.arsenal.values()[weapon.current].bullets < (weapon.arsenal.values()[weapon.current].max_bullets/2):
-		weapon_hud.get_node("bullets").add_color_override("font_color", Color("#dd761b"));
+	var current_weapon = weapon.arsenal.values()[weapon.current]
+	weapon_hud.get_node("name").text = str(current_weapon.name)
+	weapon_hud.get_node("bullets").text = str(current_weapon.bullets)
+	weapon_hud.get_node("ammo").text = str(current_weapon.ammo)
+	
+	var bullets_label : Label = weapon_hud.get_node("bullets") as Label
+	if current_weapon.bullets < int(current_weapon.max_bullets / 4.0):
+		bullets_label.add_theme_color_override("font_color", Color("#ff0000"))
+	elif current_weapon.bullets < int(current_weapon.max_bullets / 2.0):
+		bullets_label.add_theme_color_override("font_color", Color("#dd761b"))
 	else:
-		weapon_hud.get_node("bullets").add_color_override("font_color", Color("#ffffff"));
+		bullets_label.add_theme_color_override("font_color", Color("#ffffff"))
 
 func _crosshair() -> void:
-	crosshair.position = get_viewport().size/2;
+	if crosshair == null:
+		return
+	crosshair.position = get_viewport().get_visible_rect().size * 0.5

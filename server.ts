@@ -449,12 +449,18 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
         // Friendly fire off (Red vs Blue TDM)
         if (target.team === player.team) return;
 
+        const isKnife = msg.weaponId === 'knife';
         const weaponId = sanitizeWeaponId(msg.weaponId);
         const headshot = Boolean(msg.headshot);
-        const baseDmg = WEAPON_MAX_DAMAGE[weaponId];
-        const finalDmg = headshot ? Math.round(baseDmg * 1.9) : baseDmg;
-        const weaponLabel =
-          weaponId === 'kriss' ? 'Kriss Vector' : weaponId === 'glock_17' ? 'Glock 17' : 'MK 23';
+        const baseDmg = isKnife ? 85 : WEAPON_MAX_DAMAGE[weaponId];
+        const finalDmg = headshot ? Math.round(baseDmg * (isKnife ? 1.65 : 1.9)) : baseDmg;
+        const weaponLabel = isKnife
+          ? 'Combat Knife'
+          : weaponId === 'kriss'
+            ? 'Kriss Vector'
+            : weaponId === 'glock_17'
+              ? 'Glock 17'
+              : 'MK 23';
 
         applyAuthoritativeDamage(room, player, target, finalDmg, weaponLabel, headshot);
         return;
@@ -476,6 +482,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
             vx: clampFinite(msg.vx, -30, 30, 0),
             vy: clampFinite(msg.vy, -30, 30, 5),
             vz: clampFinite(msg.vz, -30, 30, -10),
+            fuseRemaining: clampFinite(msg.fuseRemaining, 0.15, 5.0, 5.0),
           },
           player.id,
         );

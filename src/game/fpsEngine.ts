@@ -12,49 +12,72 @@ import {
   attemptReload,
   BARREL_BLAST_RADIUS,
   buildMinimapState,
+  cancelGrenadeCook,
   cancelMedkitHeal,
   computeArsenalAmmoRatio,
   computeBarrelSplashDamage,
   computeGrenadeSplashDamage,
   computeMouseSensitivity,
   computeWaveDifficulty,
+  createCombatTutorialState,
   createFpsBoosterState,
   createInitialArsenal,
+  createInitialGrenadeCookState,
   createInitialMedkitState,
   createInitialPlayer,
   createThrownGrenade,
   createZombieLogic,
+  DEFAULT_GRAPHICS_MODE,
   DEFAULT_TOUCH_SENSITIVITY,
   determineZombieDrop,
   getAmmoColorTier,
+  getGraphicsModePreset,
+  getTutorialStepMeta,
   getWaveZombieCount,
   getWeaponConfig,
   GRENADE_BLAST_RADIUS,
+  GRENADE_FUSE_SECONDS,
   HP_PICKUP_AMOUNT,
   INITIAL_GRENADES,
+  KNIFE_DAMAGE,
+  KNIFE_HEADSHOT_DAMAGE,
+  KNIFE_RANGE,
+  KNIFE_SLASH_COOLDOWN,
+  KNIFE_SLASH_DURATION,
   MAX_GRENADES,
   MAX_MEDKITS,
   pickZombieArchetypeForWave,
   PLAYER_MAX_HP,
+  reconcileKillFeedItems,
   shouldAutoReload,
+  shouldAutoSwitchToKnife,
+  startGrenadeCook,
   startMedkitHeal,
+  stepCombatTutorial,
   stepFpsBooster,
+  stepGrenadeCook,
   stepGrenadePhysics,
   stepMedkitHeal,
   stepPlayerMovement,
   stepZombieAi,
   tickWeaponTimers,
   WEAPON_CONFIGS,
+  type ActiveHandMode,
   type AmmoColorTier,
   type AudioMixSettings,
   type BarrelLogicState,
   type BoxObstacle,
+  type CombatTutorialState,
   type DropType,
   type FpsBoosterState,
+  type GraphicsModeId,
+  type GrenadeCookState,
   type GrenadeLogicState,
   type MedkitState,
   type MinimapSnapshot,
   type PlayerKinematics,
+  type TutorialHighlightTarget,
+  type TutorialStepId,
   type WaveThreatLevel,
   type WeaponId,
   type WeaponRuntimeState,
@@ -64,10 +87,15 @@ import {
   buildTdmArena,
   createFallbackBarrelMesh,
   createFallbackWeaponMesh,
+  createGrenadeHandViewModel,
   createGrenadeMesh,
+  createKnifeHandViewModel,
   INITIAL_BARREL_SPAWNS,
   loadBarrelGltfTemplate,
   TDM_ZOMBIE_SPAWN_LANES,
+  type ArenaLightingRefs,
+  type GrenadeHandRig,
+  type KnifeHandRig,
 } from './worldBuilder';
 import {
   animateZombieRig,
@@ -125,9 +153,23 @@ export interface MultiplayerHudState {
   killFeed: KillFeedEntry[];
 }
 
+export interface TutorialHudState {
+  active: boolean;
+  step: TutorialStepId;
+  stepNumber: number;
+  totalSteps: number;
+  badge: string;
+  title: string;
+  instruction: string;
+  controlHintDesktop: string;
+  controlHintMobile: string;
+  highlight: TutorialHighlightTarget;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   mode: GameMode;
+  activeHandMode: ActiveHandMode;
   weaponId: WeaponId;
   weaponLabel: string;
   weaponRole: string;
@@ -145,6 +187,9 @@ export interface HudSnapshot {
   playerMaxHp: number;
   damageFlash: number;
   grenadeCount: number;
+  grenadeCooking: boolean;
+  grenadeFuseLeft: number;
+  grenadeFuseMax: number;
   medkitCount: number;
   isHealingMedkit: boolean;
   medkitProgress: number;
@@ -166,6 +211,7 @@ export interface HudSnapshot {
   pickupToast: PickupToast | null;
   minimap: MinimapSnapshot;
   multiplayer: MultiplayerHudState;
+  tutorial: TutorialHudState;
   pointerLocked: boolean;
 }
 
@@ -298,10 +344,20 @@ export class FpsEngine {
 
   private phase: GamePhase = 'title';
   private mode: GameMode = 'solo';
+  private graphicsMode: GraphicsModeId = DEFAULT_GRAPHICS_MODE;
   private fpsBooster: FpsBoosterState;
+  private arenaLighting!: ArenaLightingRefs;
   private player: PlayerKinematics = createInitialPlayer();
   private arsenal: Record<WeaponId, WeaponRuntimeState> = createInitialArsenal();
   private currentWeapon: WeaponId = 'mk_23';
+  private activeHandMode: ActiveHandMode = 'weapon';
+  private grenadeCookState: GrenadeCookState = createInitialGrenadeCookState();
+  private wasCookingFireHeld = false;
+  private knifeCooldownTimer = 0;
+  private knifeSlashTimer = 0;
+  private knifeSlashParity = 1;
+  private tutorialState: CombatTutorialState = createCombatTutorialState(false);
+  private tutorialTargetRing: THREE.Mesh | null = null;
 
   private keys = new Set<string>();
   private mouseDownLeft = false;
@@ -337,6 +393,8 @@ export class FpsEngine {
 
   private weaponRig = new THREE.Group();
   private weaponVisuals = new Map<WeaponId, WeaponVisualEntry>();
+  private grenadeHandRig!: GrenadeHandRig;
+  private knifeHandRig!: KnifeHandRig;
   private muzzleLight: THREE.PointLight;
   private muzzleFlashMesh: THREE.Mesh;
   private muzzleFlashTimer = 0;
@@ -456,13 +514,19 @@ export class FpsEngine {
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
-    this.fpsBooster = createFpsBoosterState(window.devicePixelRatio || 1, this.isSoftwareGl);
+    this.fpsBooster = createFpsBoosterState(
+      window.devicePixelRatio || 1,
+      this.isSoftwareGl,
+      this.graphicsMode,
+    );
+    const initialGfx = getGraphicsModePreset(this.graphicsMode);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = initialGfx.exposure;
     this.renderer.setPixelRatio(this.fpsBooster.pixelRatio);
     this.renderer.shadowMap.enabled = this.fpsBooster.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.filter = initialGfx.canvasFilter;
     this.renderer.setSize(width, height, false);
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -552,7 +616,10 @@ export class FpsEngine {
           vx: ev.vx,
           vy: ev.vy,
           vz: ev.vz,
-          fuseRemaining: 2.35,
+          fuseRemaining:
+            typeof ev.fuseRemaining === 'number' && Number.isFinite(ev.fuseRemaining)
+              ? ev.fuseRemaining
+              : GRENADE_FUSE_SECONDS,
           exploded: false,
         });
       },
@@ -580,7 +647,8 @@ export class FpsEngine {
       onPlayerKilled: (ev) => {
         this.mpRedScore = ev.redScore;
         this.mpBlueScore = ev.blueScore;
-        this.mpKillFeed = [
+        const nowMs = performance.now();
+        const combined: KillFeedEntry[] = [
           {
             id: ++this.mpKillFeedIdCounter,
             attackerName: ev.attackerName,
@@ -589,10 +657,11 @@ export class FpsEngine {
             victimTeam: ev.victimTeam,
             weapon: ev.weapon,
             headshot: ev.headshot,
-            timestamp: performance.now(),
+            timestamp: nowMs,
           },
           ...this.mpKillFeed,
-        ].slice(0, 4);
+        ];
+        this.mpKillFeed = reconcileKillFeedItems(combined, nowMs).items;
 
         if (ev.attackerId === this.mpSelfId && ev.victimId !== this.mpSelfId) {
           this.zombieKills = ev.attackerKills;
@@ -648,8 +717,10 @@ export class FpsEngine {
     );
     this.obstacles = result.obstacles;
     this.arenaShootables = result.shootableMeshes;
+    this.arenaLighting = result.lighting;
     this.disposables.push(...result.disposables);
     this.shadowTexture = shadowTexture;
+    this.setGraphicsMode(this.graphicsMode);
 
     // 3D BGMI Hero Soldier Lobby Showcase staged in the sunlit TDM courtyard
     this.lobbyHeroRig = createLobbyHeroRig(this.shadowTexture, 'urban_ops', 'kriss', 'soldier_glb');
@@ -976,6 +1047,15 @@ export class FpsEngine {
         },
       );
     }
+
+    // Mount composite 3D V40 Mini Grenade-in-Hand & Animated Tactical Combat Knife viewmodels
+    this.grenadeHandRig = createGrenadeHandViewModel();
+    this.grenadeHandRig.root.visible = false;
+    this.weaponRig.add(this.grenadeHandRig.root);
+
+    this.knifeHandRig = createKnifeHandViewModel();
+    this.knifeHandRig.root.visible = false;
+    this.weaponRig.add(this.knifeHandRig.root);
   }
 
   private playWeaponAnim(id: WeaponId, clipName: string, timeScale = 1): void {
@@ -1082,6 +1162,9 @@ export class FpsEngine {
       this.lobbyHeroRig.root.visible = false;
       this.lobbyHeroLight.visible = false;
       this.lobbyRimLight.visible = false;
+      this.weaponRig.visible = true;
+      this.camera.position.set(this.player.x, this.player.eyeHeight, this.player.z);
+      this.camera.rotation.set(this.player.pitch, this.player.yaw, 0, 'YXZ');
       for (const z of this.zombies) {
         z.rig.root.visible = !z.logic.dead;
       }
@@ -1167,6 +1250,84 @@ export class FpsEngine {
     }
   }
 
+  public getGraphicsMode(): GraphicsModeId {
+    return this.graphicsMode;
+  }
+
+  /**
+   * Switches between Low, Normal, Max, Ultra, and Advanced graphics presets in real time,
+   * tuning native anti-blur pixel ratio, shadow map resolution, texture anisotropy, PBR
+   * reflections, directional sun/rim lighting, and atmospheric clarity.
+   */
+  public setGraphicsMode(mode: GraphicsModeId): void {
+    const preset = getGraphicsModePreset(mode);
+    this.graphicsMode = preset.id;
+    this.fpsBooster = createFpsBoosterState(
+      window.devicePixelRatio || 1,
+      this.isSoftwareGl,
+      preset.id,
+    );
+
+    this.renderer.setPixelRatio(this.fpsBooster.pixelRatio);
+    this.renderer.toneMappingExposure = preset.exposure;
+    this.renderer.domElement.style.filter = preset.canvasFilter;
+
+    const enableShadows = !this.isSoftwareGl && preset.shadowsEnabled;
+    this.renderer.shadowMap.enabled = enableShadows;
+
+    if (this.arenaLighting) {
+      const { sun, hemi, fillLight, fog } = this.arenaLighting;
+      sun.intensity = preset.sunIntensity;
+      hemi.intensity = preset.hemiIntensity;
+      fillLight.intensity = preset.fillIntensity;
+      fog.density = preset.fogDensity;
+
+      sun.castShadow = enableShadows;
+      const maxTexSize = this.renderer.capabilities.maxTextureSize || 2048;
+      const desiredShadowSize = Math.min(preset.shadowMapSize, maxTexSize);
+      if (sun.shadow.mapSize.x !== desiredShadowSize || sun.shadow.mapSize.y !== desiredShadowSize) {
+        sun.shadow.mapSize.set(desiredShadowSize, desiredShadowSize);
+        if (sun.shadow.map) {
+          sun.shadow.map.dispose();
+          sun.shadow.map = null;
+        }
+      }
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    const maxGpuAniso = Math.max(1, this.renderer.capabilities.getMaxAnisotropy());
+    const targetAniso = Math.min(preset.anisotropy, maxGpuAniso);
+
+    this.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (!m) continue;
+          const std = m as THREE.MeshStandardMaterial;
+          if (std.isMeshStandardMaterial) {
+            if (typeof std.userData.baseEnvMapIntensity !== 'number') {
+              std.userData.baseEnvMapIntensity =
+                typeof std.envMapIntensity === 'number' ? std.envMapIntensity : 1.0;
+            }
+            std.envMapIntensity = std.userData.baseEnvMapIntensity * preset.envMapMultiplier;
+            if (std.map) {
+              std.map.anisotropy = targetAniso;
+              std.map.minFilter = THREE.LinearMipmapLinearFilter;
+              std.map.magFilter = THREE.LinearFilter;
+              std.map.needsUpdate = true;
+            }
+            std.needsUpdate = true;
+          }
+        }
+      }
+    });
+
+    if (!this.disposed) {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
   public requestDesktopPointerLock(): void {
     if (this.phase !== 'playing') return;
     try {
@@ -1176,18 +1337,30 @@ export class FpsEngine {
     }
   }
 
-  public selectWeapon(id: WeaponId): void {
-    if (this.currentWeapon === id) return;
-    const prev = this.weaponVisuals.get(this.currentWeapon);
-    if (prev) prev.root.visible = false;
+  private syncHandRigVisibility(): void {
+    for (const [wid, entry] of this.weaponVisuals.entries()) {
+      entry.root.visible = this.activeHandMode === 'weapon' && wid === this.currentWeapon;
+    }
+    if (this.grenadeHandRig) {
+      this.grenadeHandRig.root.visible = this.activeHandMode === 'grenade';
+    }
+    if (this.knifeHandRig) {
+      this.knifeHandRig.root.visible = this.activeHandMode === 'knife';
+    }
+  }
 
+  public selectWeapon(id: WeaponId): void {
+    if (this.activeHandMode === 'weapon' && this.currentWeapon === id) return;
+    cancelGrenadeCook(this.grenadeCookState);
+    this.wasCookingFireHeld = false;
+    this.activeHandMode = 'weapon';
     this.currentWeapon = id;
+
     const state = this.arsenal[id];
     state.drawTimer = 0.12;
     state.reloadTimer = 0;
 
-    const next = this.weaponVisuals.get(id);
-    if (next) next.root.visible = true;
+    this.syncHandRigVisibility();
 
     this.weaponKickRotX = -0.22;
     this.settleWeaponReadyPose(id);
@@ -1195,12 +1368,81 @@ export class FpsEngine {
     this.pushHud(true);
   }
 
+  public selectKnife(toastLabel?: string): void {
+    if (this.activeHandMode === 'knife' && !toastLabel) return;
+    cancelGrenadeCook(this.grenadeCookState);
+    this.wasCookingFireHeld = false;
+    this.activeHandMode = 'knife';
+    this.knifeCooldownTimer = 0.14;
+    this.knifeSlashTimer = 0;
+    this.syncHandRigVisibility();
+    this.weaponKickRotX = -0.28;
+    this.weaponKickRotZ = 0.24;
+    this.audio.playKnifeDraw();
+    if (toastLabel) {
+      this.pickupToast = {
+        id: ++this.pickupIdCounter,
+        type: 'ammo',
+        label: toastLabel,
+      };
+      this.pickupToastTimer = 2.4;
+    }
+    this.pushHud(true);
+  }
+
+  public equipGrenadeInHand(): void {
+    if (this.phase !== 'playing' || this.mpRespawning) return;
+    if (this.grenadeCount <= 0) {
+      this.audio.playEmpty(this.currentWeapon);
+      this.pickupToast = {
+        id: ++this.pickupIdCounter,
+        type: 'ammo',
+        label: 'NO GRENADES LEFT',
+      };
+      this.pickupToastTimer = 1.6;
+      this.pushHud(true);
+      return;
+    }
+    // If already holding V40 Mini in hand, pressing G again pulls pin & throws with 5.0s timer!
+    if (this.activeHandMode === 'grenade') {
+      if (this.grenadeCookState.cooking) {
+        this.releaseCookedGrenade();
+      } else {
+        this.audio.playGrenadePinPull();
+        this.releaseCookedGrenade(GRENADE_FUSE_SECONDS);
+      }
+      return;
+    }
+    cancelMedkitHeal(this.medkitState);
+    cancelGrenadeCook(this.grenadeCookState);
+    this.wasCookingFireHeld = false;
+    this.activeHandMode = 'grenade';
+    this.syncHandRigVisibility();
+    if (this.grenadeHandRig) {
+      this.grenadeHandRig.pinRing.visible = true;
+      this.grenadeHandRig.lever.rotation.z = -0.34;
+    }
+    this.weaponKickRotX = -0.2;
+    this.audio.playDraw(this.currentWeapon);
+    this.pickupToast = {
+      id: ++this.pickupIdCounter,
+      type: 'ammo',
+      label: 'V40 MINI IN HAND · HOLD/CLICK FIRE (5s TIMER)',
+    };
+    this.pickupToastTimer = 2.2;
+    this.pushHud(true);
+  }
+
   public triggerReload(): void {
+    if (this.activeHandMode !== 'weapon') {
+      this.selectWeapon(this.currentWeapon);
+    }
     const state = this.arsenal[this.currentWeapon];
     const cfg = getWeaponConfig(this.currentWeapon);
     if (attemptReload(state, cfg)) {
       this.playWeaponAnim(this.currentWeapon, 'Reload', cfg.reloadDuration > 0 ? 1.15 : 1);
       this.audio.playReload(this.currentWeapon);
+      this.advanceTutorial({ reloadedNow: true });
       this.pushHud(true);
     }
   }
@@ -1285,6 +1527,21 @@ export class FpsEngine {
     this.zombieKills += 1;
     this.audio.playZombieDeath();
 
+    if (this.tutorialState.active) {
+      if (this.tutorialTargetRing) {
+        this.scene.remove(this.tutorialTargetRing);
+        this.tutorialTargetRing = null;
+      }
+      // Guarantee at least 1 round can be reloaded for Step 4 even if player used knife/grenade
+      const wState = this.arsenal[this.currentWeapon];
+      if (wState.bullets >= wState.maxBullets && wState.ammo > 0) {
+        wState.bullets = Math.max(1, wState.maxBullets - 2);
+      }
+      this.advanceTutorial({ zombieKilledNow: true });
+      this.pushHud(true);
+      return;
+    }
+
     // Determine whether this zombie drops an HP Medkit or Ammo Crate
     const ammoRatio = computeArsenalAmmoRatio(this.arsenal);
     const drop = determineZombieDrop(this.playerHp, PLAYER_MAX_HP, ammoRatio, Math.random());
@@ -1298,6 +1555,126 @@ export class FpsEngine {
       this.nextWaveDelay = 2.6;
     }
     this.pushHud(true);
+  }
+
+  private clearTutorialTargetRing(): void {
+    if (this.tutorialTargetRing) {
+      this.scene.remove(this.tutorialTargetRing);
+      this.tutorialTargetRing = null;
+    }
+  }
+
+  private spawnTutorialTargetZombie(): void {
+    this.clearZombies();
+    this.clearTutorialTargetRing();
+    this.wave = 0;
+    this.zombiesTotalInWave = 1;
+    this.waveBannerTimer = 0;
+    this.nextWaveDelay = 0;
+
+    // Stand a live target Zombie clearly visible straight ahead (~7.5m in front of player, clear of center barrel)
+    const sx = 0;
+    const sz = 22.0;
+    const id = `zombie_tutorial_${++this.zombieIdCounter}`;
+    const logic = createZombieLogic(id, 'walker', sx, sz, 1);
+    logic.hp = 90;
+    logic.maxHp = 90;
+    logic.yaw = Math.atan2(this.player.x - sx, this.player.z - sz);
+    const rig = createZombieRig(id, 'walker', this.shadowTexture);
+    animateZombieRig(rig, logic, this.camera.position);
+    this.scene.add(rig.root);
+    this.zombies.push({ logic, rig });
+
+    // Glowing golden tactical target marker ring on floor beneath the practice zombie
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.75, 1.02, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(sx, 0.03, sz);
+    this.scene.add(ring);
+    this.tutorialTargetRing = ring;
+  }
+
+  private advanceTutorial(events: {
+    distanceMoved?: number;
+    lookRadiansDelta?: number;
+    zombieKilledNow?: boolean;
+    reloadedNow?: boolean;
+    grenadeThrownNow?: boolean;
+    knifeSlashedNow?: boolean;
+    dt?: number;
+  }): void {
+    if (!this.tutorialState.active) return;
+    const res = stepCombatTutorial(this.tutorialState, events);
+    if (res.stepAdvanced) {
+      this.audio.playTutorialStepComplete();
+      this.pushHud(true);
+    }
+    if (res.launchWave1Now) {
+      this.finishTutorialAndStartWave1();
+    }
+  }
+
+  private finishTutorialAndStartWave1(): void {
+    this.tutorialState.active = false;
+    this.clearTutorialTargetRing();
+    this.playerHp = PLAYER_MAX_HP;
+    this.arsenal = createInitialArsenal();
+    this.grenadeCount = INITIAL_GRENADES;
+    this.medkitState = createInitialMedkitState();
+    this.selectWeapon('mk_23');
+    this.spawnBarrels();
+    this.spawnZombieWave(1);
+    this.pickupToast = {
+      id: ++this.pickupIdCounter,
+      type: 'hp',
+      label: 'WAVE 1 STARTED · GOOD LUCK!',
+    };
+    this.pickupToastTimer = 2.6;
+    this.pushHud(true);
+  }
+
+  public startTutorialMode(): void {
+    this.mpClient.disconnect();
+    this.clearRemotePlayers();
+    this.mode = 'solo';
+    this.mpSelfId = null;
+    this.mpRespawning = false;
+    this.mpKillFeed = [];
+    this.player = createInitialPlayer();
+    this.player.yaw = 0;
+    this.player.pitch = 0;
+    this.arsenal = createInitialArsenal();
+    this.playerHp = PLAYER_MAX_HP;
+    this.damageFlash = 0;
+    this.grenadeCount = INITIAL_GRENADES;
+    this.medkitState = createInitialMedkitState();
+    this.zombieKills = 0;
+    this.headshots = 0;
+    this.pickupToast = null;
+    this.pickupToastTimer = 0;
+    this.clearPickups();
+    this.clearGrenades();
+    this.tutorialState = createCombatTutorialState(true);
+    this.activeHandMode = 'weapon';
+    this.currentWeapon = 'mk_23';
+    this.syncHandRigVisibility();
+    this.spawnBarrels();
+    this.spawnTutorialTargetZombie();
+    this.setPhase('playing');
+    this.pushHud(true);
+  }
+
+  public skipTutorial(): void {
+    if (!this.tutorialState.active) return;
+    this.finishTutorialAndStartWave1();
   }
 
   private clearGrenades(): void {
@@ -1345,12 +1722,30 @@ export class FpsEngine {
   }
 
   public throwGrenade(): void {
+    // Equip V40 Mini in hand first; tapping Grenade again while holding throws immediately with 5.0s timer!
+    this.equipGrenadeInHand();
+  }
+
+  private releaseCookedGrenade(fuseOverride?: number): void {
     if (this.phase !== 'playing' || this.mpRespawning) return;
     if (this.grenadeCount <= 0) {
-      this.audio.playEmpty(this.currentWeapon);
+      cancelGrenadeCook(this.grenadeCookState);
+      this.selectWeapon(this.currentWeapon);
       return;
     }
+
+    const fuseLeft =
+      typeof fuseOverride === 'number'
+        ? fuseOverride
+        : this.grenadeCookState.cooking
+          ? this.grenadeCookState.fuseRemaining
+          : GRENADE_FUSE_SECONDS;
+
     cancelMedkitHeal(this.medkitState);
+    cancelGrenadeCook(this.grenadeCookState);
+    this.grenadeCookState.throwAnimTimer = 0.28;
+    this.wasCookingFireHeld = false;
+
     this.grenadeCount = Math.max(0, this.grenadeCount - 1);
     const id = `g_${Date.now()}_${++this.grenadeIdCounter}`;
     const ownerId = this.mode === 'multiplayer' && this.mpSelfId ? this.mpSelfId : 'local';
@@ -1362,9 +1757,10 @@ export class FpsEngine {
       this.player.z,
       this.player.yaw,
       this.player.pitch,
+      fuseLeft,
     );
     this.spawnGrenadeEntity(logic);
-    this.weaponKickRotX = -0.26;
+    this.weaponKickRotX = -0.34;
     this.audio.playDraw(this.currentWeapon);
 
     if (this.mode === 'multiplayer' && this.mpStatus === 'connected') {
@@ -1376,7 +1772,58 @@ export class FpsEngine {
         vx: logic.vx,
         vy: logic.vy,
         vz: logic.vz,
+        fuseRemaining: logic.fuseRemaining,
       });
+    }
+
+    this.advanceTutorial({ grenadeThrownNow: true });
+
+    // Restore pin visual if another grenade remains; otherwise return cleanly to firearm or knife
+    if (this.grenadeCount <= 0) {
+      if (shouldAutoSwitchToKnife(this.arsenal, this.currentWeapon, false)) {
+        this.selectKnife();
+      } else {
+        this.selectWeapon(this.currentWeapon);
+      }
+    } else if (this.grenadeHandRig) {
+      this.grenadeHandRig.pinRing.visible = true;
+      this.grenadeHandRig.lever.rotation.z = -0.34;
+    }
+
+    this.pushHud(true);
+  }
+
+  private detonateCookedInHand(): void {
+    if (this.grenadeCount <= 0) return;
+    this.grenadeCount = Math.max(0, this.grenadeCount - 1);
+    const id = `g_self_${Date.now()}_${++this.grenadeIdCounter}`;
+    const ownerId = this.mode === 'multiplayer' && this.mpSelfId ? this.mpSelfId : 'local';
+    const dummy = createGrenadeMesh();
+    const logic: GrenadeLogicState = {
+      id,
+      ownerId,
+      x: this.player.x,
+      y: this.player.y + 1.2,
+      z: this.player.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      fuseRemaining: 0,
+      exploded: true,
+    };
+    this.detonateGrenade({ logic, mesh: dummy.group, fuseLed: dummy.fuseLed });
+    // Self-blast damage when holding past 5.0s
+    const dmgRes = applyPlayerDamage(this.playerHp, 55);
+    this.playerHp = dmgRes.hp;
+    this.damageFlash = 1.0;
+    this.cameraTrauma = 1.0;
+    this.audio.playPlayerHurt();
+    if (dmgRes.dead && this.mode === 'solo' && !this.tutorialState.active) {
+      this.setPhase('gameover');
+      return;
+    }
+    if (this.grenadeCount <= 0) {
+      this.selectWeapon(this.currentWeapon);
     }
     this.pushHud(true);
   }
@@ -1445,6 +1892,10 @@ export class FpsEngine {
   }
 
   public resetSession(): void {
+    this.tutorialState = createCombatTutorialState(false);
+    this.clearTutorialTargetRing();
+    cancelGrenadeCook(this.grenadeCookState);
+    this.wasCookingFireHeld = false;
     this.player = createInitialPlayer();
     this.arsenal = createInitialArsenal();
     this.playerHp = PLAYER_MAX_HP;
@@ -1457,7 +1908,9 @@ export class FpsEngine {
     this.pickupToastTimer = 0;
     this.clearPickups();
     this.clearGrenades();
-    this.selectWeapon('mk_23');
+    this.activeHandMode = 'weapon';
+    this.currentWeapon = 'mk_23';
+    this.syncHandRigVisibility();
     this.touchBridge.adsActive = false;
     this.touchBridge.crouch = false;
     this.touchBridge.sprint = false;
@@ -1539,11 +1992,13 @@ export class FpsEngine {
       this.selectWeapon('glock_17');
     } else if (e.code === 'Digit3') {
       this.selectWeapon('kriss');
+    } else if (e.code === 'Digit4' || e.code === 'KeyV') {
+      this.selectKnife();
     } else if (e.code === 'KeyR') {
       this.triggerReload();
     } else if (e.code === 'KeyG') {
-      this.throwGrenade();
-    } else if (e.code === 'KeyQ' || e.code === 'Digit4') {
+      this.equipGrenadeInHand();
+    } else if (e.code === 'KeyQ') {
       this.useMedkit();
     }
   };
@@ -1554,10 +2009,16 @@ export class FpsEngine {
 
   private onMouseMove = (e: MouseEvent) => {
     if (this.phase !== 'playing' || !this.pointerLocked) return;
+    const prevYaw = this.player.yaw;
+    const prevPitch = this.player.pitch;
     const mouseSens = computeMouseSensitivity(this.touchBridge.touchSensitivity);
     const res = applyLookDelta(this.player.yaw, this.player.pitch, e.movementX, e.movementY, mouseSens);
     this.player.yaw = res.yaw;
     this.player.pitch = res.pitch;
+    const lookDelta = Math.abs(res.yaw - prevYaw) + Math.abs(res.pitch - prevPitch);
+    if (lookDelta > 0) {
+      this.advanceTutorial({ lookRadiansDelta: lookDelta });
+    }
     this.swayLagX = Math.max(-0.045, Math.min(0.045, this.swayLagX - e.movementX * 0.00018));
     this.swayLagY = Math.max(-0.035, Math.min(0.035, this.swayLagY + e.movementY * 0.00016));
   };
@@ -1891,8 +2352,128 @@ export class FpsEngine {
     this.pushHud(true);
   }
 
+  private handleKnifeSlash(): void {
+    if (this.mpRespawning || this.knifeCooldownTimer > 0) return;
+    cancelMedkitHeal(this.medkitState);
+    this.knifeCooldownTimer = KNIFE_SLASH_COOLDOWN;
+    this.knifeSlashTimer = KNIFE_SLASH_DURATION;
+    this.knifeSlashParity *= -1;
+    this.weaponKickZ = -0.09;
+    this.weaponKickRotX = -0.22;
+    this.weaponKickRotZ = this.knifeSlashParity * 0.34;
+    this.audio.playKnifeSlash();
+    this.advanceTutorial({ knifeSlashedNow: true });
+
+    // Close-range forward melee raycast + arc sweep against multiplayer rivals, zombies, and barrels
+    this.raycaster.setFromCamera(_rayCenter, this.camera);
+    this.raycaster.far = KNIFE_RANGE;
+
+    const remoteColliders: THREE.Object3D[] = [];
+    if (this.mode === 'multiplayer') {
+      for (const entry of this.remotePlayers.values()) {
+        if (entry.state.alive && entry.state.team !== this.mpTeam) {
+          remoteColliders.push(entry.rig.headCollider, entry.rig.bodyCollider);
+        }
+      }
+    }
+    const zombieColliders: THREE.Object3D[] = [];
+    for (const z of this.zombies) {
+      if (!z.logic.dead) {
+        zombieColliders.push(z.rig.headCollider, z.rig.bodyCollider);
+      }
+    }
+    const activeBarrelColliders = this.barrelInstances
+      .filter((b) => !b.logic.exploded)
+      .map((b) => b.hitCollider);
+    const hits = this.raycaster.intersectObjects(
+      [...remoteColliders, ...zombieColliders, ...activeBarrelColliders],
+      false,
+    );
+
+    if (hits.length > 0) {
+      const hit = hits[0];
+      const normal = hit.face
+        ? _vec3C.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).normalize()
+        : _up;
+      const remotePlayerId = hit.object.userData?.remotePlayerId as string | undefined;
+      const zombieId = hit.object.userData?.zombieId as string | undefined;
+      const barrelId = hit.object.userData?.barrelId as string | undefined;
+
+      if (remotePlayerId && this.mode === 'multiplayer') {
+        const isHeadshot = hit.object.userData?.hitZone === 'head';
+        this.hitMarkerTimer = 0.24;
+        if (isHeadshot) this.headshotMarkerTimer = 0.36;
+        this.audio.playZombieHit(isHeadshot);
+        this.spawnBloodBurst(hit.point, normal, isHeadshot);
+        this.mpClient.sendPlayerHit(remotePlayerId, 'knife', isHeadshot);
+      } else if (zombieId) {
+        const z = this.zombies.find((item) => item.logic.id === zombieId);
+        if (z && !z.logic.dead) {
+          const isHeadshot = hit.object.userData?.hitZone === 'head';
+          const dmg = isHeadshot ? KNIFE_HEADSHOT_DAMAGE : KNIFE_DAMAGE;
+          const res = applyZombieDamage(
+            z.logic,
+            dmg,
+            isHeadshot,
+            this.raycaster.ray.direction.x,
+            this.raycaster.ray.direction.z,
+          );
+          this.hitMarkerTimer = 0.24;
+          if (isHeadshot) this.headshotMarkerTimer = 0.36;
+          this.audio.playZombieHit(isHeadshot);
+          this.spawnBloodBurst(hit.point, normal, isHeadshot);
+          if (res.justDied) {
+            if (isHeadshot) this.headshots += 1;
+            this.onZombieKilled(z);
+          }
+        }
+      } else if (barrelId) {
+        const barrel = this.barrelInstances.find((b) => b.logic.id === barrelId);
+        if (barrel && !barrel.logic.exploded) {
+          this.hitMarkerTimer = 0.18;
+          this.audio.playBarrelImpact();
+          this.spawnSparks(hit.point, normal);
+          barrel.shakeTimer = 0.12;
+          const res = applyBarrelDamage(barrel.logic, 65);
+          if (res.justExploded) this.detonateBarrel(barrel);
+        }
+      }
+    } else if (this.mode === 'solo') {
+      // Generous close-quarters horizontal slash cone if zombie is right in front of blade
+      const fwdX = -Math.sin(this.player.yaw);
+      const fwdZ = -Math.cos(this.player.yaw);
+      for (const z of this.zombies) {
+        if (z.logic.dead) continue;
+        const dx = z.logic.x - this.player.x;
+        const dz = z.logic.z - this.player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= KNIFE_RANGE && dist > 0.01) {
+          const dot = (dx * fwdX + dz * fwdZ) / dist;
+          if (dot >= 0.68) {
+            const res = applyZombieDamage(z.logic, KNIFE_DAMAGE, false, fwdX, fwdZ);
+            this.hitMarkerTimer = 0.22;
+            this.audio.playZombieHit(false);
+            _vec3A.set(z.logic.x, 1.15, z.logic.z);
+            this.spawnBloodBurst(_vec3A, _up, false);
+            if (res.justDied) this.onZombieKilled(z);
+            break;
+          }
+        }
+      }
+    }
+
+    this.pushHud(true);
+  }
+
   private handleShot(): void {
     if (this.mpRespawning) return;
+    if (this.activeHandMode === 'knife') {
+      this.handleKnifeSlash();
+      return;
+    }
+    if (this.activeHandMode === 'grenade') {
+      return;
+    }
     const state = this.arsenal[this.currentWeapon];
     const cfg = getWeaponConfig(this.currentWeapon);
     const outcome = attemptFire(state, cfg);
@@ -1901,6 +2482,10 @@ export class FpsEngine {
     if (outcome === 'empty') {
       if (shouldAutoReload(state)) {
         this.triggerReload();
+        return;
+      }
+      if (shouldAutoSwitchToKnife(this.arsenal, this.currentWeapon, true)) {
+        this.selectKnife('OUT OF AMMO · KNIFE EQUIPPED');
         return;
       }
       this.audio.playEmpty(this.currentWeapon);
@@ -2045,6 +2630,12 @@ export class FpsEngine {
       return;
     }
 
+    // Automatically draw Combat Knife when all firearms run completely out of ammo!
+    if (shouldAutoSwitchToKnife(this.arsenal, this.currentWeapon, false)) {
+      this.selectKnife('OUT OF AMMO · KNIFE EQUIPPED');
+      return;
+    }
+
     this.pushHud(true);
   }
 
@@ -2076,6 +2667,9 @@ export class FpsEngine {
       return;
     }
 
+    this.lobbyHeroRig.root.visible = false;
+    this.lobbyHeroLight.visible = false;
+    this.lobbyRimLight.visible = false;
     this.weaponRig.visible = this.phase === 'playing';
 
     if (this.phase === 'paused' || this.phase === 'gameover') {
@@ -2084,6 +2678,8 @@ export class FpsEngine {
 
     // Consume queued touch look delta (also feeds realistic weapon turn lag)
     if (this.touchBridge.lookDeltaX !== 0 || this.touchBridge.lookDeltaY !== 0) {
+      const prevYaw = this.player.yaw;
+      const prevPitch = this.player.pitch;
       const res = applyLookDelta(
         this.player.yaw,
         this.player.pitch,
@@ -2093,6 +2689,10 @@ export class FpsEngine {
       );
       this.player.yaw = res.yaw;
       this.player.pitch = res.pitch;
+      const lookDelta = Math.abs(res.yaw - prevYaw) + Math.abs(res.pitch - prevPitch);
+      if (lookDelta > 0) {
+        this.advanceTutorial({ lookRadiansDelta: lookDelta });
+      }
       this.swayLagX = Math.max(
         -0.048,
         Math.min(0.048, this.swayLagX - this.touchBridge.lookDeltaX * 0.00022),
@@ -2163,6 +2763,13 @@ export class FpsEngine {
       this.footstepTimer = 0.08;
     }
 
+    if (moveResult.horizontalSpeed > 0.25 && this.tutorialState.active) {
+      this.advanceTutorial({ distanceMoved: moveResult.horizontalSpeed * clampedDt });
+    }
+    if (this.tutorialState.active && this.tutorialState.step === 'complete') {
+      this.advanceTutorial({ dt: clampedDt });
+    }
+
     // Reload, Grenade & Medkit triggers from touch bridge
     if (this.touchBridge.reloadQueued) {
       this.touchBridge.reloadQueued = false;
@@ -2170,7 +2777,7 @@ export class FpsEngine {
     }
     if (this.touchBridge.grenadeQueued) {
       this.touchBridge.grenadeQueued = false;
-      this.throwGrenade();
+      this.equipGrenadeInHand();
     }
     if (this.touchBridge.medkitQueued) {
       this.touchBridge.medkitQueued = false;
@@ -2200,7 +2807,7 @@ export class FpsEngine {
       }
     }
 
-    // Weapon timers & firing (use up to 0.15s dt so draw/reload/shots stay responsive on lower FPS devices)
+    // Weapon, Knife & V40 Mini Grenade Cook Timers
     const wState = this.arsenal[this.currentWeapon];
     const wCfg = getWeaponConfig(this.currentWeapon);
     const weaponDt = Math.min(dt, 0.15);
@@ -2209,24 +2816,55 @@ export class FpsEngine {
       this.pushHud(true);
     }
 
+    if (this.knifeCooldownTimer > 0) {
+      this.knifeCooldownTimer = Math.max(0, this.knifeCooldownTimer - weaponDt);
+    }
+    if (this.knifeSlashTimer > 0) {
+      this.knifeSlashTimer = Math.max(0, this.knifeSlashTimer - weaponDt);
+    }
+
     // Auto-reload if holding an empty gun after draw/ammo-pickup while reserve ammo is available
-    if (shouldAutoReload(wState)) {
+    if (this.activeHandMode === 'weapon' && shouldAutoReload(wState)) {
       this.triggerReload();
     }
 
-    const fireHeld =
-      this.mouseDownLeft ||
-      this.desktopFireQueued ||
-      this.touchBridge.fireHeld ||
-      this.touchBridge.fireQueued;
+    const fireContinuousHeld = this.mouseDownLeft || this.touchBridge.fireHeld;
+    const fireTapQueued = this.desktopFireQueued || this.touchBridge.fireQueued;
+    const fireHeld = fireContinuousHeld || fireTapQueued;
     this.desktopFireQueued = false;
     this.touchBridge.fireQueued = false;
+
+    // V40 Mini Grenade-in-Hand 5.0-second cook & release-to-throw workflow
+    if (this.activeHandMode === 'grenade') {
+      const cookRes = stepGrenadeCook(this.grenadeCookState, weaponDt);
+      if (cookRes.explodedInHand) {
+        this.wasCookingFireHeld = false;
+        this.detonateCookedInHand();
+      } else if (fireContinuousHeld && !this.grenadeCookState.cooking && this.grenadeCount > 0) {
+        startGrenadeCook(this.grenadeCookState);
+        this.wasCookingFireHeld = true;
+        this.audio.playGrenadePinPull();
+        if (this.grenadeHandRig) {
+          this.grenadeHandRig.pinRing.visible = false;
+          this.grenadeHandRig.lever.rotation.z = -0.78;
+        }
+        this.pushHud(true);
+      } else if (fireTapQueued && !fireContinuousHeld && !this.grenadeCookState.cooking && this.grenadeCount > 0) {
+        // Quick click / tap throws V40 Mini immediately with full 5.0-second live countdown!
+        this.audio.playGrenadePinPull();
+        this.releaseCookedGrenade(GRENADE_FUSE_SECONDS);
+      } else if (!fireContinuousHeld && this.wasCookingFireHeld && this.grenadeCookState.cooking) {
+        this.releaseCookedGrenade();
+      }
+    }
+
     const adsActive =
+      this.activeHandMode === 'weapon' &&
       (this.mouseDownRight || this.touchBridge.adsActive) &&
       wState.reloadTimer <= 0 &&
       wState.drawTimer <= 0;
 
-    if (fireHeld) {
+    if (fireHeld && this.activeHandMode !== 'grenade') {
       this.handleShot();
     }
 
@@ -2333,6 +2971,53 @@ export class FpsEngine {
     this.weaponRig.rotation.y += (targetRigYaw - this.weaponRig.rotation.y) * rigBlend;
     this.weaponRig.rotation.z += (targetRigRoll - this.weaponRig.rotation.z) * rigBlend;
 
+    // Animate V40 Mini Grenade in-hand (cock back while cooking + blinking armed LED + throw whip)
+    if (this.activeHandMode === 'grenade' && this.grenadeHandRig) {
+      const cooking = this.grenadeCookState.cooking;
+      const throwT = this.grenadeCookState.throwAnimTimer / 0.28;
+      const targetGx = cooking ? 0.06 : 0.02;
+      const targetGy = cooking ? 0.045 : throwT > 0 ? -0.09 : -0.02;
+      const targetGz = cooking ? 0.05 : throwT > 0 ? -0.22 : -0.06;
+      const gp = this.grenadeHandRig.grenadePivot;
+      gp.position.x += (targetGx - gp.position.x) * (1 - Math.exp(-16 * clampedDt));
+      gp.position.y += (targetGy - gp.position.y) * (1 - Math.exp(-16 * clampedDt));
+      gp.position.z += (targetGz - gp.position.z) * (1 - Math.exp(-18 * clampedDt));
+      gp.rotation.x += ((cooking ? 0.42 : throwT > 0 ? -0.95 : 0) - gp.rotation.x) * (1 - Math.exp(-16 * clampedDt));
+      if (cooking) {
+        const blinkRate = this.grenadeCookState.fuseRemaining < 1.5 ? 20 : 8;
+        this.grenadeHandRig.fuseLed.visible =
+          Math.sin(this.grenadeCookState.fuseRemaining * blinkRate * Math.PI) > 0;
+      } else {
+        this.grenadeHandRig.fuseLed.visible = false;
+      }
+    }
+
+    // Animate Combat Knife diagonal slash & thrust arc smoothly
+    if (this.activeHandMode === 'knife' && this.knifeHandRig) {
+      const kp = this.knifeHandRig.knifePivot;
+      if (this.knifeSlashTimer > 0) {
+        const progress = 1 - this.knifeSlashTimer / KNIFE_SLASH_DURATION;
+        const arc = Math.sin(progress * Math.PI);
+        kp.position.set(
+          0.03 - arc * 0.22 * this.knifeSlashParity,
+          -0.04 + arc * 0.055,
+          -0.05 - arc * 0.16,
+        );
+        kp.rotation.set(
+          -arc * 0.55,
+          arc * 0.85 * this.knifeSlashParity,
+          arc * 0.92 * this.knifeSlashParity,
+        );
+      } else {
+        kp.position.x += (0.03 - kp.position.x) * (1 - Math.exp(-14 * clampedDt));
+        kp.position.y += (-0.04 - kp.position.y) * (1 - Math.exp(-14 * clampedDt));
+        kp.position.z += (-0.05 - kp.position.z) * (1 - Math.exp(-14 * clampedDt));
+        kp.rotation.x += (0 - kp.rotation.x) * (1 - Math.exp(-14 * clampedDt));
+        kp.rotation.y += (0 - kp.rotation.y) * (1 - Math.exp(-14 * clampedDt));
+        kp.rotation.z += (0 - kp.rotation.z) * (1 - Math.exp(-14 * clampedDt));
+      }
+    }
+
     // Update active weapon GLTF animation mixer (settle back to ready pose when reload finishes)
     if (timerRes.reloadCompleted) {
       this.settleWeaponReadyPose(this.currentWeapon);
@@ -2347,27 +3032,42 @@ export class FpsEngine {
     let livingZombies = 0;
     for (let i = this.zombies.length - 1; i >= 0; i--) {
       const z = this.zombies[i];
-      const aiRes = stepZombieAi(
-        z.logic,
-        this.player.x,
-        this.player.z,
-        this.obstacles,
-        zombieLogics,
-        clampedDt,
-      );
-      animateZombieRig(z.rig, z.logic, this.camera.position);
-
-      if (aiRes.attackedPlayer) {
-        const dmgRes = applyPlayerDamage(this.playerHp, aiRes.damage);
-        this.playerHp = dmgRes.hp;
-        this.damageFlash = 1.0;
-        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.55);
-        this.audio.playPlayerHurt();
-        if (dmgRes.dead) {
-          this.setPhase('gameover');
-          return;
+      if (this.tutorialState.active) {
+        // Tutorial Practice Zombie stands ready in place facing the player so they can aim & kill cleanly
+        if (!z.logic.dead) {
+          z.logic.yaw = Math.atan2(this.player.x - z.logic.x, this.player.z - z.logic.z);
+          z.logic.walkPhase += clampedDt * 1.4;
+          if (z.logic.hitFlashTimer > 0) z.logic.hitFlashTimer = Math.max(0, z.logic.hitFlashTimer - clampedDt);
+        } else {
+          z.logic.deathTimer += clampedDt;
         }
-        this.pushHud(true);
+        animateZombieRig(z.rig, z.logic, this.camera.position);
+        if (this.tutorialTargetRing && !z.logic.dead) {
+          this.tutorialTargetRing.rotation.z += clampedDt * 1.6;
+        }
+      } else {
+        const aiRes = stepZombieAi(
+          z.logic,
+          this.player.x,
+          this.player.z,
+          this.obstacles,
+          zombieLogics,
+          clampedDt,
+        );
+        animateZombieRig(z.rig, z.logic, this.camera.position);
+
+        if (aiRes.attackedPlayer) {
+          const dmgRes = applyPlayerDamage(this.playerHp, aiRes.damage);
+          this.playerHp = dmgRes.hp;
+          this.damageFlash = 1.0;
+          this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.55);
+          this.audio.playPlayerHurt();
+          if (dmgRes.dead) {
+            this.setPhase('gameover');
+            return;
+          }
+          this.pushHud(true);
+        }
       }
 
       if (!z.logic.dead) {
@@ -2431,10 +3131,13 @@ export class FpsEngine {
       for (const entry of this.remotePlayers.values()) {
         updateRemoteSoldierRig(entry.rig, entry.state, clampedDt);
       }
-      // Auto-expire old kill feed entries after 7s
-      const nowMs = performance.now();
-      if (this.mpKillFeed.length > 0 && nowMs - this.mpKillFeed[this.mpKillFeed.length - 1].timestamp > 7000) {
-        this.mpKillFeed = this.mpKillFeed.filter((item) => nowMs - item.timestamp <= 7000);
+      // Smoothly transition expired kill feed entries into slide-out state, then prune
+      if (this.mpKillFeed.length > 0) {
+        const reconciled = reconcileKillFeedItems(this.mpKillFeed, performance.now());
+        if (reconciled.changed) {
+          this.mpKillFeed = reconciled.items;
+          this.pushHud(true);
+        }
       }
     }
 
@@ -2673,27 +3376,64 @@ export class FpsEngine {
       ? Math.max(0, Math.min(1, 1 - this.medkitState.timer / Math.max(0.01, this.medkitState.duration)))
       : 0;
 
+    // Live 5.0-second grenade timer: active while cooking in hand OR while local thrown grenade is armed
+    let grenadeFuseLeft = 0;
+    if (this.activeHandMode === 'grenade' && this.grenadeCookState.cooking) {
+      grenadeFuseLeft = Number(this.grenadeCookState.fuseRemaining.toFixed(1));
+    } else if (this.activeGrenades.length > 0) {
+      const localOwner = this.mode === 'multiplayer' && this.mpSelfId ? this.mpSelfId : 'local';
+      let minFuse = Infinity;
+      for (const ag of this.activeGrenades) {
+        if (ag.logic.ownerId === localOwner && !ag.logic.exploded && ag.logic.fuseRemaining > 0) {
+          minFuse = Math.min(minFuse, ag.logic.fuseRemaining);
+        }
+      }
+      if (Number.isFinite(minFuse)) {
+        grenadeFuseLeft = Number(minFuse.toFixed(1));
+      }
+    }
+
+    const tutMeta = getTutorialStepMeta(this.tutorialState.step);
+    const displayLabel =
+      this.activeHandMode === 'knife'
+        ? 'COMBAT KNIFE'
+        : this.activeHandMode === 'grenade'
+          ? 'V40 MINI FRAG'
+          : wCfg.label;
+    const displayRole =
+      this.activeHandMode === 'knife'
+        ? 'MELEE BLADE'
+        : this.activeHandMode === 'grenade'
+          ? '5s FRAG GRENADE'
+          : wCfg.role;
+
     this.onHudUpdate({
       phase: this.phase,
       mode: this.mode,
+      activeHandMode: this.activeHandMode,
       weaponId: this.currentWeapon,
-      weaponLabel: wCfg.label,
-      weaponRole: wCfg.role,
+      weaponLabel: displayLabel,
+      weaponRole: displayRole,
       bullets: wState.bullets,
       ammo: wState.ammo,
       maxBullets: wState.maxBullets,
       ammoTier: getAmmoColorTier(wState.bullets, wState.maxBullets),
       weaponAmmoMap,
-      isReloading: wState.reloadTimer > 0,
+      isReloading: this.activeHandMode === 'weapon' && wState.reloadTimer > 0,
       reloadProgress:
-        wState.reloadTimer > 0 ? 1 - wState.reloadTimer / Math.max(0.01, wCfg.reloadDuration) : 0,
-      isAds: adsActive,
+        this.activeHandMode === 'weapon' && wState.reloadTimer > 0
+          ? 1 - wState.reloadTimer / Math.max(0.01, wCfg.reloadDuration)
+          : 0,
+      isAds: this.activeHandMode === 'weapon' && adsActive,
       isCrouching,
       isSprinting,
       playerHp: this.playerHp,
       playerMaxHp: PLAYER_MAX_HP,
       damageFlash: this.damageFlash,
       grenadeCount: this.grenadeCount,
+      grenadeCooking: this.activeHandMode === 'grenade' && this.grenadeCookState.cooking,
+      grenadeFuseLeft,
+      grenadeFuseMax: GRENADE_FUSE_SECONDS,
       medkitCount: this.medkitState.count,
       isHealingMedkit: this.medkitState.active,
       medkitProgress,
@@ -2726,6 +3466,18 @@ export class FpsEngine {
         onlineCount: this.mpStatus === 'connected' ? this.remotePlayers.size + 1 : 0,
         respawning: this.mpRespawning,
         killFeed: this.mpKillFeed,
+      },
+      tutorial: {
+        active: this.tutorialState.active,
+        step: this.tutorialState.step,
+        stepNumber: tutMeta.stepNumber,
+        totalSteps: tutMeta.totalSteps,
+        badge: tutMeta.badge,
+        title: tutMeta.title,
+        instruction: tutMeta.instruction,
+        controlHintDesktop: tutMeta.controlHintDesktop,
+        controlHintMobile: tutMeta.controlHintMobile,
+        highlight: tutMeta.highlight,
       },
       pointerLocked: this.pointerLocked,
     });

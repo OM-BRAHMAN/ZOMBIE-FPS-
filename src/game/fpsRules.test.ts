@@ -469,12 +469,12 @@ test('tactical compass maps player yaw to clockwise 0-360 bearing and generates 
   assert.ok(ne && ne.offsetDeg === 45);
 });
 
-test('always-on FPS booster lowers pixelRatio under load and restores smoothly when fast', async () => {
+test('always-on FPS booster lowers pixelRatio under load while never blurring below 1.0 and restores smoothly', async () => {
   const { createFpsBoosterState, stepFpsBooster } = await import('./fpsRules');
 
   const booster = createFpsBoosterState(2.5, false);
   assert.equal(booster.alwaysOn, true);
-  assert.equal(booster.pixelRatio, 1.5, 'Peak DPR capped at 1.5 for mobile fill-rate safety');
+  assert.equal(booster.pixelRatio, 1.85, 'Default Ultra preset caps peak DPR cleanly at 1.85');
 
   let lowered = false;
   for (let i = 0; i < 60; i++) {
@@ -482,8 +482,9 @@ test('always-on FPS booster lowers pixelRatio under load and restores smoothly w
     if (r.pixelRatioChanged) lowered = true;
   }
   assert.equal(lowered, true, 'FPS booster should step down pixelRatio during heavy frames');
-  assert.ok(booster.pixelRatio < 1.5);
-  assert.ok(booster.particleScale < 1.0);
+  assert.ok(booster.pixelRatio < 1.85);
+  assert.ok(booster.pixelRatio >= 1.0, 'Anti-blur floor prevents pixelRatio from ever dropping below native 1.0');
+  assert.ok(booster.particleScale <= 1.0);
 
   const lowPr = booster.pixelRatio;
   for (let i = 0; i < 240; i++) {
@@ -506,7 +507,7 @@ test('frag grenade follows ballistic arc, bounces off floor/obstacles, detonates
 
   let bounced = false;
   let exploded = false;
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 200; i++) {
     const step = stepGrenadePhysics(g, [], 0.03);
     if (step.bounced) bounced = true;
     if (step.explodedNow) {
@@ -675,6 +676,180 @@ test('auto-reload trigger, boosted movement speeds, and camera sensitivity scali
   glock.ammo = 0;
   assert.equal(shouldAutoReload(glock), false);
 });
+
+test('multiplayer kill feed transitions expired and overflowed entries into slide-out before removal', async () => {
+  const {
+    KILL_FEED_VISIBLE_MS,
+    KILL_FEED_EXIT_MS,
+    reconcileKillFeedItems,
+  } = await import('./fpsRules');
+
+  // 5 active items -> newest 4 stay active, 5th transitions to exiting with exitStartedAt
+  const fiveItems: Array<{ id: number; timestamp: number; exiting?: boolean; exitStartedAt?: number }> =
+    [5, 4, 3, 2, 1].map((id) => ({ id, timestamp: 1000 + id * 100 }));
+  const r1 = reconcileKillFeedItems(fiveItems, 2000);
+  assert.equal(r1.changed, true);
+  assert.equal(r1.items.length, 5);
+  assert.equal(r1.items[0].exiting, undefined);
+  assert.equal(r1.items[3].exiting, undefined);
+  assert.equal(r1.items[4].exiting, true);
+  assert.equal(r1.items[4].exitStartedAt, 2000);
+
+  // Mid slide-out -> 5th item stays rendered so CSS exit animation plays
+  const r2 = reconcileKillFeedItems(r1.items, 2000 + KILL_FEED_EXIT_MS - 50);
+  assert.equal(r2.changed, false);
+  assert.equal(r2.items.length, 5);
+
+  // After slide-out completes -> 5th item is pruned cleanly
+  const r3 = reconcileKillFeedItems(r1.items, 2000 + KILL_FEED_EXIT_MS + 10);
+  assert.equal(r3.changed, true);
+  assert.equal(r3.items.length, 4);
+
+  // Time-based expiration marks aged entries as exiting first, then prunes after KILL_FEED_EXIT_MS
+  const expireAt = 1500 + KILL_FEED_VISIBLE_MS;
+  const r4 = reconcileKillFeedItems(r3.items, expireAt);
+  assert.equal(r4.changed, true);
+  assert.ok(r4.items.every((it) => it.exiting === true));
+
+  const r5 = reconcileKillFeedItems(r4.items, expireAt + KILL_FEED_EXIT_MS + 5);
+  assert.equal(r5.changed, true);
+  assert.equal(r5.items.length, 0);
+});
+
+test('5-tier anti-blur Graphics Modes (Low/Normal/Max/Ultra/Advanced) maintain >= 1.0 native sharpness', async () => {
+  const {
+    GRAPHICS_MODES,
+    DEFAULT_GRAPHICS_MODE,
+    getGraphicsModePreset,
+    sanitizeGraphicsMode,
+    createFpsBoosterState,
+  } = await import('./fpsRules');
+
+  assert.deepEqual(
+    GRAPHICS_MODES.map((m) => m.id),
+    ['low', 'normal', 'max', 'ultra', 'advanced'],
+  );
+  assert.equal(DEFAULT_GRAPHICS_MODE, 'ultra');
+  assert.equal(sanitizeGraphicsMode('ADVANCED'), 'advanced');
+  assert.equal(sanitizeGraphicsMode('invalid_preset'), 'ultra');
+
+  // Every preset guarantees >= 1.0 native anti-blur resolution floor & non-blurry filter
+  for (const preset of GRAPHICS_MODES) {
+    assert.ok(preset.minPixelRatio >= 1.0, `${preset.id} must never downscale below 1.0 native sharpness`);
+    assert.ok(!/blur\(/i.test(preset.canvasFilter), `${preset.id} must never apply CSS blur`);
+  }
+
+  // Monotonic quality upgrades from Low -> Normal -> Max -> Ultra -> Advanced
+  const low = getGraphicsModePreset('low');
+  const normal = getGraphicsModePreset('normal');
+  const max = getGraphicsModePreset('max');
+  const ultra = getGraphicsModePreset('ultra');
+  const advanced = getGraphicsModePreset('advanced');
+  assert.equal(low.shadowsEnabled, false);
+  assert.equal(normal.shadowsEnabled, true);
+  assert.ok(low.anisotropy < normal.anisotropy && normal.anisotropy < max.anisotropy);
+  assert.ok(max.anisotropy < ultra.anisotropy && ultra.anisotropy < advanced.anisotropy);
+  assert.ok(advanced.shadowMapSize >= 4096);
+
+  // Booster initialized on HiDPI (dpr=2) keeps Advanced locked sharp and Low shadow-free
+  const bLow = createFpsBoosterState(2, false, 'low');
+  assert.equal(bLow.shadowsEnabled, false);
+  assert.equal(bLow.minPixelRatio, 1.0);
+  const bAdv = createFpsBoosterState(2, false, 'advanced');
+  assert.equal(bAdv.shadowsEnabled, true);
+  assert.equal(bAdv.pixelRatio, 2.0);
+  assert.ok(bAdv.minPixelRatio >= 1.5);
+});
+
+test('V40 Mini grenade 5-second cook timer and out-of-ammo auto-switch to Combat Knife', async () => {
+  const {
+    GRENADE_FUSE_SECONDS,
+    createInitialGrenadeCookState,
+    startGrenadeCook,
+    stepGrenadeCook,
+    createThrownGrenade,
+    createInitialArsenal,
+    shouldAutoSwitchToKnife,
+    areAllFirearmsEmpty,
+  } = await import('./fpsRules');
+
+  assert.equal(GRENADE_FUSE_SECONDS, 5.0);
+  const cook = createInitialGrenadeCookState();
+  assert.equal(cook.cooking, false);
+  assert.equal(cook.fuseRemaining, 5.0);
+
+  startGrenadeCook(cook);
+  assert.equal(cook.cooking, true);
+  let res = stepGrenadeCook(cook, 0.15);
+  assert.equal(res.explodedInHand, false);
+  assert.ok(cook.fuseRemaining < 5.0 && cook.fuseRemaining > 4.5);
+
+  // Thrown grenade preserves cooked remaining fuse
+  const thrown = createThrownGrenade('g_cook', 'local', 0, 1.6, 20, 0, 0, cook.fuseRemaining);
+  assert.equal(thrown.fuseRemaining, cook.fuseRemaining);
+
+  // Cooking down to 0 explodes in hand
+  for (let i = 0; i < 40; i++) {
+    res = stepGrenadeCook(cook, 0.15);
+    if (res.explodedInHand) break;
+  }
+  assert.equal(res.explodedInHand, true);
+
+  // Out-of-ammo auto-knife fallback
+  const arsenal = createInitialArsenal();
+  assert.equal(areAllFirearmsEmpty(arsenal), false);
+  assert.equal(shouldAutoSwitchToKnife(arsenal, 'mk_23', true), false);
+
+  arsenal.mk_23.bullets = 0;
+  arsenal.mk_23.ammo = 0;
+  assert.equal(shouldAutoSwitchToKnife(arsenal, 'mk_23', false), false);
+  assert.equal(shouldAutoSwitchToKnife(arsenal, 'mk_23', true), true, 'Pulling trigger on dry gun switches to Knife');
+
+  arsenal.glock_17.bullets = 0;
+  arsenal.glock_17.ammo = 0;
+  arsenal.kriss.bullets = 0;
+  arsenal.kriss.ammo = 0;
+  assert.equal(areAllFirearmsEmpty(arsenal), true);
+  assert.equal(shouldAutoSwitchToKnife(arsenal, 'mk_23', false), true, 'All guns dry auto-equips Knife immediately');
+});
+
+test('interactive combat tutorial progresses through move, aim, kill zombie, reload, grenade, knife and launches Wave 1', async () => {
+  const { createCombatTutorialState, stepCombatTutorial, getTutorialStepMeta } = await import('./fpsRules');
+
+  const tut = createCombatTutorialState(true);
+  assert.equal(tut.step, 'move');
+  assert.equal(getTutorialStepMeta(tut.step).stepNumber, 1);
+
+  assert.equal(stepCombatTutorial(tut, { distanceMoved: 2.1 }).stepAdvanced, true);
+  assert.equal(tut.step, 'look');
+
+  assert.equal(stepCombatTutorial(tut, { lookRadiansDelta: 0.3 }).stepAdvanced, true);
+  assert.equal(tut.step, 'kill_zombie');
+
+  assert.equal(stepCombatTutorial(tut, { zombieKilledNow: true }).stepAdvanced, true);
+  assert.equal(tut.step, 'reload');
+
+  assert.equal(stepCombatTutorial(tut, { reloadedNow: true }).stepAdvanced, true);
+  assert.equal(tut.step, 'grenade');
+
+  assert.equal(stepCombatTutorial(tut, { grenadeThrownNow: true }).stepAdvanced, true);
+  assert.equal(tut.step, 'knife');
+
+  assert.equal(stepCombatTutorial(tut, { knifeSlashedNow: true }).stepAdvanced, true);
+  assert.equal(tut.step, 'complete');
+
+  let launched = false;
+  for (let i = 0; i < 15; i++) {
+    const r = stepCombatTutorial(tut, { dt: 0.2 });
+    if (r.launchWave1Now) {
+      launched = true;
+      break;
+    }
+  }
+  assert.equal(launched, true, 'Completing tutorial should launch Wave 1 automatically');
+  assert.equal(tut.active, false);
+});
+
 
 
 

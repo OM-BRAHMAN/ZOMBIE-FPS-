@@ -2,10 +2,18 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { BoxObstacle, WeaponId } from './fpsRules';
 
+export interface ArenaLightingRefs {
+  hemi: THREE.HemisphereLight;
+  sun: THREE.DirectionalLight;
+  fillLight: THREE.DirectionalLight;
+  fog: THREE.FogExp2;
+}
+
 export interface ArenaBuildResult {
   obstacles: BoxObstacle[];
   shootableMeshes: THREE.Object3D[];
   disposables: Array<{ dispose: () => void }>;
+  lighting: ArenaLightingRefs;
 }
 
 export interface BarrelSpawnPoint {
@@ -208,43 +216,263 @@ function createSkyDome(): THREE.Mesh {
 }
 
 /**
- * Lightweight 3D military fragmentation grenade mesh with blinking red fuse LED.
+ * Detailed composite 3D V40 Mini Fragmentation Grenade mesh with metallic golfball-style body,
+ * explosive band, brass fuse collar, safety spoon lever, pull ring, and armed indicator LED.
  */
-export function createGrenadeMesh(): { group: THREE.Group; fuseLed: THREE.Mesh } {
+export function createGrenadeMesh(): {
+  group: THREE.Group;
+  fuseLed: THREE.Mesh;
+  pinRing: THREE.Mesh;
+  lever: THREE.Mesh;
+} {
   const group = new THREE.Group();
 
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4a33,
-    roughness: 0.55,
-    metalness: 0.32,
+    color: 0x3b4d34,
+    roughness: 0.46,
+    metalness: 0.42,
+    flatShading: true,
   });
-  const metalMat = new THREE.MeshStandardMaterial({
+  const bandMat = new THREE.MeshStandardMaterial({
+    color: 0xeab308,
+    roughness: 0.42,
+    metalness: 0.28,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xb8964c,
+    roughness: 0.34,
+    metalness: 0.82,
+  });
+  const steelMat = new THREE.MeshStandardMaterial({
     color: 0x9ca3af,
-    roughness: 0.3,
-    metalness: 0.85,
+    roughness: 0.24,
+    metalness: 0.9,
   });
   const ledMat = new THREE.MeshBasicMaterial({
-    color: 0xff2a2a,
+    color: 0xff3b2f,
   });
 
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), bodyMat);
-  body.scale.set(0.95, 1.15, 0.95);
+  // Faceted V40 Mini fragmentation body
+  const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.105, 1), bodyMat);
+  body.scale.set(0.96, 1.12, 0.96);
   group.add(body);
 
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.055, 8), metalMat);
+  // High-explosive tactical yellow stripe around equator
+  const eqBand = new THREE.Mesh(new THREE.TorusGeometry(0.098, 0.011, 8, 18), bandMat);
+  eqBand.rotation.x = Math.PI / 2;
+  eqBand.position.y = 0.01;
+  group.add(eqBand);
+
+  // Chamfered brass fuse neck & striker cap
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.046, 0.052, 10), brassMat);
   collar.position.y = 0.125;
   group.add(collar);
 
-  const lever = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.12, 0.022), metalMat);
-  lever.position.set(0.06, 0.08, 0);
-  lever.rotation.z = -0.28;
+  const fuseCap = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.026, 0.038), steelMat);
+  fuseCap.position.set(0.012, 0.155, 0);
+  group.add(fuseCap);
+
+  // Curved steel safety spoon lever
+  const lever = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.135, 0.026), steelMat);
+  lever.position.set(0.072, 0.082, 0);
+  lever.rotation.z = -0.34;
   group.add(lever);
 
-  const fuseLed = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), ledMat);
-  fuseLed.position.set(0, 0.165, 0);
+  // Pull-pin ring
+  const pinRing = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.0045, 8, 16), steelMat);
+  pinRing.position.set(-0.042, 0.155, 0);
+  pinRing.rotation.y = Math.PI / 2;
+  group.add(pinRing);
+
+  // Blinking red armed indicator LED on fuse cap
+  const fuseLed = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), ledMat);
+  fuseLed.position.set(0, 0.174, 0);
   group.add(fuseLed);
 
-  return { group, fuseLed };
+  return { group, fuseLed, pinRing, lever };
+}
+
+export interface GrenadeHandRig {
+  root: THREE.Group;
+  grenadePivot: THREE.Group;
+  pinRing: THREE.Mesh;
+  lever: THREE.Mesh;
+  fuseLed: THREE.Mesh;
+}
+
+/**
+ * First-person tactical gloved hand gripping a V40 Mini Frag Grenade.
+ * Pin visibly detaches and lever pops when player cooks the 5-second fuse!
+ */
+export function createGrenadeHandViewModel(): GrenadeHandRig {
+  const root = new THREE.Group();
+  const grenadePivot = new THREE.Group();
+  grenadePivot.position.set(0.02, -0.02, -0.06);
+  root.add(grenadePivot);
+
+  const v40 = createGrenadeMesh();
+  v40.group.scale.setScalar(0.76);
+  v40.group.position.set(0, 0.03, 0);
+  v40.group.rotation.set(0.18, -0.45, 0.1);
+  grenadePivot.add(v40.group);
+
+  const sleeveMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4232,
+    roughness: 0.85,
+    metalness: 0.06,
+  });
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: 0x2a2723,
+    roughness: 0.78,
+    metalness: 0.12,
+  });
+  const knuckleMat = new THREE.MeshStandardMaterial({
+    color: 0x1a1c20,
+    roughness: 0.48,
+    metalness: 0.35,
+  });
+
+  // Right forearm & tactical glove cradling the grenade
+  const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.05, 0.28, 10), sleeveMat);
+  forearm.rotation.x = Math.PI / 2.25;
+  forearm.rotation.z = -0.18;
+  forearm.position.set(0.055, -0.11, 0.17);
+  grenadePivot.add(forearm);
+
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.074, 0.092), gloveMat);
+  palm.position.set(0.024, -0.038, 0.025);
+  palm.rotation.set(0.22, -0.2, 0.15);
+  grenadePivot.add(palm);
+
+  const knuckleGuard = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.024, 0.032), knuckleMat);
+  knuckleGuard.position.set(0.022, -0.008, -0.015);
+  grenadePivot.add(knuckleGuard);
+
+  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.042, 4, 8), gloveMat);
+  thumb.position.set(-0.036, 0.028, 0.015);
+  thumb.rotation.set(0.35, 0, -0.58);
+  grenadePivot.add(thumb);
+
+  return {
+    root,
+    grenadePivot,
+    pinRing: v40.pinRing,
+    lever: v40.lever,
+    fuseLed: v40.fuseLed,
+  };
+}
+
+export interface KnifeHandRig {
+  root: THREE.Group;
+  knifePivot: THREE.Group;
+  bladeMesh: THREE.Mesh;
+}
+
+/**
+ * First-person composite 9-part PBR Tactical Combat Knife held in a gloved hand.
+ * Used as Slot 4 melee weapon & automatic fallback when gun ammo runs out.
+ */
+export function createKnifeHandViewModel(): KnifeHandRig {
+  const root = new THREE.Group();
+  const knifePivot = new THREE.Group();
+  knifePivot.position.set(0.03, -0.04, -0.05);
+  root.add(knifePivot);
+
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0xd8dee6,
+    roughness: 0.18,
+    metalness: 0.94,
+  });
+  const darkSteelMat = new THREE.MeshStandardMaterial({
+    color: 0x262a30,
+    roughness: 0.36,
+    metalness: 0.85,
+  });
+  const gripMat = new THREE.MeshStandardMaterial({
+    color: 0x1d1f24,
+    roughness: 0.88,
+    metalness: 0.08,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: 0xd97706,
+    roughness: 0.4,
+    metalness: 0.55,
+  });
+  const sleeveMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4232,
+    roughness: 0.85,
+    metalness: 0.06,
+  });
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: 0x2a2723,
+    roughness: 0.78,
+    metalness: 0.12,
+  });
+
+  // Knife assembly angled forward-left in classic FPS tactical ready grip
+  const knifeAssembly = new THREE.Group();
+  knifeAssembly.rotation.set(-0.22, 0.32, 0.18);
+  knifeAssembly.position.set(-0.015, 0.025, -0.04);
+  knifePivot.add(knifeAssembly);
+
+  // Beveled tactical Bowie / Tanto blade extruded from 2D profile
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(0, -0.014);
+  bladeShape.lineTo(0.22, -0.011);
+  bladeShape.lineTo(0.285, 0.008);
+  bladeShape.lineTo(0.245, 0.026);
+  bladeShape.lineTo(0, 0.022);
+  bladeShape.closePath();
+
+  const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, {
+    depth: 0.005,
+    bevelEnabled: true,
+    bevelThickness: 0.0025,
+    bevelSize: 0.0025,
+    bevelSegments: 2,
+  });
+  bladeGeo.center();
+  const bladeMesh = new THREE.Mesh(bladeGeo, steelMat);
+  bladeMesh.rotation.y = Math.PI / 2;
+  bladeMesh.position.set(0, 0.012, -0.155);
+  knifeAssembly.add(bladeMesh);
+
+  // Matte black spine fuller strip along blade back
+  const fuller = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.01, 0.185), darkSteelMat);
+  fuller.position.set(0, 0.022, -0.13);
+  knifeAssembly.add(fuller);
+
+  // Anodized steel crossguard
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.064, 0.016), darkSteelMat);
+  guard.position.set(0, 0.006, -0.012);
+  knifeAssembly.add(guard);
+
+  // Ergonomic ribbed handle + gold tactical accent collar + pommel ring
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.032, 0.125), gripMat);
+  handle.position.set(0, 0.002, 0.056);
+  knifeAssembly.add(handle);
+
+  const collarRing = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.034, 0.012), accentMat);
+  collarRing.position.set(0, 0.002, 0.006);
+  knifeAssembly.add(collarRing);
+
+  const pommel = new THREE.Mesh(new THREE.TorusGeometry(0.016, 0.0045, 8, 16), darkSteelMat);
+  pommel.rotation.y = Math.PI / 2;
+  pommel.position.set(0, 0.002, 0.13);
+  knifeAssembly.add(pommel);
+
+  // Gloved hand & forearm gripping the knife handle
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.068, 0.095), gloveMat);
+  palm.position.set(0.01, -0.012, 0.068);
+  knifeAssembly.add(palm);
+
+  const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.048, 0.28, 10), sleeveMat);
+  forearm.rotation.x = Math.PI / 2.1;
+  forearm.rotation.z = -0.14;
+  forearm.position.set(0.04, -0.072, 0.22);
+  knifeAssembly.add(forearm);
+
+  return { root, knifePivot, bladeMesh };
 }
 
 /**
@@ -429,17 +657,18 @@ export function buildTdmArena(
   scene.add(sky);
   disposables.push(sky.geometry, sky.material as THREE.Material);
   scene.background = new THREE.Color(0xdbe5ef);
-  scene.fog = new THREE.FogExp2(0xd8e2ec, 0.0048);
+  const fog = new THREE.FogExp2(0xd8e2ec, 0.002);
+  scene.fog = fog;
 
   // Warm golden sun key light + vibrant sky hemisphere + crisp shadow bounce
-  const hemi = new THREE.HemisphereLight(0xcbe4ff, 0x6b6052, 1.18);
+  const hemi = new THREE.HemisphereLight(0xcbe4ff, 0x6b6052, 1.12);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xfff2d2, 2.45);
+  const sun = new THREE.DirectionalLight(0xfff1cf, 2.75);
   sun.position.set(30, 52, 26);
   if (!isSoftwareGl) {
     sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 6;
     sun.shadow.camera.far = 140;
     const d = 46;
@@ -447,13 +676,13 @@ export function buildTdmArena(
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
     sun.shadow.camera.bottom = -d;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.025;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.02;
   }
   scene.add(sun);
 
-  // Subtle cool rim/fill light from the opposite angle so interior brick walls keep rich depth
-  const fillLight = new THREE.DirectionalLight(0x8fb8e8, 0.62);
+  // Crisp cool rim/fill light from the opposite angle so brick walls, crates & operatives pop with 3D depth
+  const fillLight = new THREE.DirectionalLight(0x8fb8e8, 0.86);
   fillLight.position.set(-28, 26, -34);
   scene.add(fillLight);
 
@@ -473,8 +702,8 @@ export function buildTdmArena(
   disposables.push(safetyGeo, safetyMat);
 
   // Load the real fps-tdm-map GLTF (64m x 80m enclosed brick & concrete TDM arena)
-  // Always-on FPS Booster: cap anisotropy at 4 to keep textures razor-sharp with zero mobile GPU stall
-  const tunedAniso = Math.min(4, Math.max(1, renderer.capabilities.getMaxAnisotropy()));
+  // High anisotropic filtering keeps ground/wall textures razor-sharp at every angle (zero distance blur)
+  const tunedAniso = Math.min(12, Math.max(1, renderer.capabilities.getMaxAnisotropy()));
   const loader = new GLTFLoader();
   loader.load(
     TDM_MAP_GLTF_URL,
@@ -501,16 +730,20 @@ export function buildTdmArena(
             if (std.map) {
               std.map.colorSpace = THREE.SRGBColorSpace;
               std.map.anisotropy = tunedAniso;
+              std.map.minFilter = THREE.LinearMipmapLinearFilter;
+              std.map.magFilter = THREE.LinearFilter;
               std.map.needsUpdate = true;
             }
             if ('roughness' in std) {
-              std.roughness = isContainer ? 0.44 : isCrate ? 0.76 : isFloor ? 0.84 : 0.79;
+              std.roughness = isContainer ? 0.38 : isCrate ? 0.72 : isFloor ? 0.8 : 0.75;
             }
             if ('metalness' in std) {
-              std.metalness = isContainer ? 0.54 : 0.06;
+              std.metalness = isContainer ? 0.58 : 0.08;
             }
             if ('envMapIntensity' in std) {
-              std.envMapIntensity = isContainer ? 1.15 : 0.72;
+              const baseEnv = isContainer ? 1.25 : 0.82;
+              std.userData.baseEnvMapIntensity = baseEnv;
+              std.envMapIntensity = baseEnv;
             }
             std.needsUpdate = true;
           }
@@ -537,7 +770,12 @@ export function buildTdmArena(
   disposables.push(shadowTexture);
 
   return {
-    result: { obstacles, shootableMeshes, disposables },
+    result: {
+      obstacles,
+      shootableMeshes,
+      disposables,
+      lighting: { hemi, sun, fillLight, fog },
+    },
     shadowTexture,
   };
 }

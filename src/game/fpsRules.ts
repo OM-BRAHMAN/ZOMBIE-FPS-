@@ -167,6 +167,43 @@ export function shouldAutoReload(state: WeaponRuntimeState): boolean {
   return state.bullets <= 0 && state.ammo > 0 && state.reloadTimer <= 0 && state.drawTimer <= 0;
 }
 
+export type ActiveHandMode = 'weapon' | 'knife' | 'grenade';
+
+export const KNIFE_DAMAGE = 85;
+export const KNIFE_HEADSHOT_DAMAGE = 140;
+export const KNIFE_RANGE = 3.4;
+export const KNIFE_SLASH_COOLDOWN = 0.44;
+export const KNIFE_SLASH_DURATION = 0.34;
+
+/**
+ * Returns true when every firearm in the player's arsenal has 0 magazine + 0 reserve ammo.
+ */
+export function areAllFirearmsEmpty(arsenal: Record<WeaponId, WeaponRuntimeState>): boolean {
+  for (const cfg of WEAPON_CONFIGS) {
+    const st = arsenal[cfg.id];
+    if (st.bullets > 0 || st.ammo > 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Determines whether the player should automatically switch to the Combat Knife
+ * when ammo runs out (either all guns are completely dry, or the active gun is 0/0
+ * and the player pulls the trigger again).
+ */
+export function shouldAutoSwitchToKnife(
+  arsenal: Record<WeaponId, WeaponRuntimeState>,
+  activeWeaponId: WeaponId,
+  pressedFireOnEmpty = false,
+): boolean {
+  const active = arsenal[activeWeaponId];
+  if (!active || active.bullets > 0 || active.ammo > 0 || active.reloadTimer > 0) {
+    return false;
+  }
+  if (areAllFirearmsEmpty(arsenal)) return true;
+  return pressedFireOnEmpty;
+}
+
 export function tickWeaponTimers(state: WeaponRuntimeState, dt: number): { reloadCompleted: boolean } {
   let reloadCompleted = false;
   if (state.cooldownTimer > 0) {
@@ -1357,36 +1394,184 @@ export function getCompassWindowTicks(headingDeg: number, halfSpanDeg = 75): Com
 }
 
 // ============================================================
-// Always-On Adaptive FPS Booster (Zero-Lag Resolution & Quality)
+// 5-Tier Anti-Blur Graphics Modes (Low / Normal / Max / Ultra / Advanced)
+// + Always-On Adaptive FPS Booster
 // ============================================================
+
+export type GraphicsModeId = 'low' | 'normal' | 'max' | 'ultra' | 'advanced';
+
+export interface GraphicsModePreset {
+  id: GraphicsModeId;
+  label: string;
+  tagline: string;
+  minPixelRatio: number;
+  maxPixelRatio: number;
+  shadowsEnabled: boolean;
+  shadowMapSize: number;
+  anisotropy: number;
+  exposure: number;
+  sunIntensity: number;
+  hemiIntensity: number;
+  fillIntensity: number;
+  envMapMultiplier: number;
+  fogDensity: number;
+  particleScale: number;
+  canvasFilter: string;
+}
+
+export const DEFAULT_GRAPHICS_MODE: GraphicsModeId = 'ultra';
+
+export const GRAPHICS_MODES: readonly GraphicsModePreset[] = [
+  {
+    id: 'low',
+    label: 'Low',
+    tagline: 'Max FPS · Sharp 100% Native',
+    minPixelRatio: 1.0,
+    maxPixelRatio: 1.0,
+    shadowsEnabled: false,
+    shadowMapSize: 512,
+    anisotropy: 2,
+    exposure: 1.08,
+    sunIntensity: 2.15,
+    hemiIntensity: 1.25,
+    fillIntensity: 0.45,
+    envMapMultiplier: 0.65,
+    fogDensity: 0.0046,
+    particleScale: 0.55,
+    canvasFilter: 'none',
+  },
+  {
+    id: 'normal',
+    label: 'Normal',
+    tagline: 'Balanced HD · Soft Shadows',
+    minPixelRatio: 1.0,
+    maxPixelRatio: 1.25,
+    shadowsEnabled: true,
+    shadowMapSize: 1024,
+    anisotropy: 4,
+    exposure: 1.12,
+    sunIntensity: 2.38,
+    hemiIntensity: 1.18,
+    fillIntensity: 0.62,
+    envMapMultiplier: 0.9,
+    fogDensity: 0.0036,
+    particleScale: 0.78,
+    canvasFilter: 'none',
+  },
+  {
+    id: 'max',
+    label: 'Max',
+    tagline: 'Crisp High-Res · 2K Shadows',
+    minPixelRatio: 1.05,
+    maxPixelRatio: 1.5,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+    anisotropy: 8,
+    exposure: 1.15,
+    sunIntensity: 2.58,
+    hemiIntensity: 1.14,
+    fillIntensity: 0.74,
+    envMapMultiplier: 1.12,
+    fogDensity: 0.0028,
+    particleScale: 0.92,
+    canvasFilter: 'contrast(1.03) saturate(1.06)',
+  },
+  {
+    id: 'ultra',
+    label: 'Ultra',
+    tagline: 'BGMI HDR · Razor Sharp Textures',
+    minPixelRatio: 1.15,
+    maxPixelRatio: 1.85,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+    anisotropy: 12,
+    exposure: 1.18,
+    sunIntensity: 2.75,
+    hemiIntensity: 1.1,
+    fillIntensity: 0.86,
+    envMapMultiplier: 1.3,
+    fogDensity: 0.002,
+    particleScale: 1.0,
+    canvasFilter: 'contrast(1.05) saturate(1.1)',
+  },
+  {
+    id: 'advanced',
+    label: 'Advanced',
+    tagline: 'Native Retina · 4K Shadows · Zero Blur',
+    minPixelRatio: 1.5,
+    maxPixelRatio: 2.0,
+    shadowsEnabled: true,
+    shadowMapSize: 4096,
+    anisotropy: 16,
+    exposure: 1.22,
+    sunIntensity: 2.95,
+    hemiIntensity: 1.08,
+    fillIntensity: 0.98,
+    envMapMultiplier: 1.48,
+    fogDensity: 0.0012,
+    particleScale: 1.0,
+    canvasFilter: 'contrast(1.07) saturate(1.14)',
+  },
+] as const;
+
+export function getGraphicsModePreset(id: GraphicsModeId | string | undefined): GraphicsModePreset {
+  const found = GRAPHICS_MODES.find((m) => m.id === id);
+  return found ?? GRAPHICS_MODES.find((m) => m.id === DEFAULT_GRAPHICS_MODE)!;
+}
+
+export function sanitizeGraphicsMode(raw: unknown): GraphicsModeId {
+  if (typeof raw === 'string') {
+    const lower = raw.toLowerCase();
+    if (
+      lower === 'low' ||
+      lower === 'normal' ||
+      lower === 'max' ||
+      lower === 'ultra' ||
+      lower === 'advanced'
+    ) {
+      return lower;
+    }
+  }
+  return DEFAULT_GRAPHICS_MODE;
+}
 
 export interface FpsBoosterState {
   alwaysOn: true;
+  graphicsMode: GraphicsModeId;
   avgFrameMs: number;
   pixelRatio: number;
   minPixelRatio: number;
   maxPixelRatio: number;
   particleScale: number; // 0.45..1.0 multiplier on burst particle counts
   shadowsEnabled: boolean;
+  allowShadowFallback: boolean;
   cooldownSec: number;
 }
 
 export function createFpsBoosterState(
   devicePixelRatio: number,
   isSoftwareGl: boolean,
+  graphicsMode: GraphicsModeId = DEFAULT_GRAPHICS_MODE,
 ): FpsBoosterState {
-  const safeDpr = Number.isFinite(devicePixelRatio) ? devicePixelRatio : 1;
-  // Cap peak pixelRatio at 1.5 so high-DPI phones stay sharp without 3x GPU fill-rate lag
-  const maxPixelRatio = isSoftwareGl ? 1.0 : Math.max(1.0, Math.min(safeDpr, 1.5));
-  const minPixelRatio = isSoftwareGl ? 0.8 : 0.68;
+  const safeDpr = Number.isFinite(devicePixelRatio) ? Math.max(1.0, devicePixelRatio) : 1.0;
+  const preset = getGraphicsModePreset(graphicsMode);
+  // Anti-blur floor: never drop below 1.0x native resolution on real GPUs so text & textures stay razor-sharp
+  const maxPixelRatio = isSoftwareGl
+    ? 1.0
+    : Number(Math.max(1.0, Math.min(safeDpr, preset.maxPixelRatio)).toFixed(2));
+  const minPixelRatio = isSoftwareGl
+    ? 1.0
+    : Number(Math.min(maxPixelRatio, Math.max(1.0, preset.minPixelRatio)).toFixed(2));
   return {
     alwaysOn: true,
+    graphicsMode: preset.id,
     avgFrameMs: 16.67,
     pixelRatio: maxPixelRatio,
     minPixelRatio,
     maxPixelRatio,
-    particleScale: 1.0,
-    shadowsEnabled: !isSoftwareGl,
+    particleScale: preset.particleScale,
+    shadowsEnabled: !isSoftwareGl && preset.shadowsEnabled,
+    allowShadowFallback: preset.id === 'low' || preset.id === 'normal',
     cooldownSec: 0,
   };
 }
@@ -1422,7 +1607,7 @@ export function stepFpsBooster(
       pixelRatioChanged = true;
     }
     state.particleScale = Number(Math.max(0.45, state.particleScale - 0.18).toFixed(2));
-    if (state.avgFrameMs > 30 && state.shadowsEnabled) {
+    if (state.allowShadowFallback && state.avgFrameMs > 30 && state.shadowsEnabled) {
       state.shadowsEnabled = false;
       shadowsChanged = true;
     }
@@ -1434,8 +1619,9 @@ export function stepFpsBooster(
       state.pixelRatio = nextPr;
       pixelRatioChanged = true;
     }
-    state.particleScale = Number(Math.min(1.0, state.particleScale + 0.15).toFixed(2));
-    if (!state.shadowsEnabled && state.avgFrameMs < 13.5 && state.pixelRatio >= 1.0) {
+    const preset = getGraphicsModePreset(state.graphicsMode);
+    state.particleScale = Number(Math.min(preset.particleScale, state.particleScale + 0.15).toFixed(2));
+    if (preset.shadowsEnabled && !state.shadowsEnabled && state.avgFrameMs < 13.5 && state.pixelRatio >= 1.0) {
       state.shadowsEnabled = true;
       shadowsChanged = true;
     }
@@ -1451,11 +1637,55 @@ export function stepFpsBooster(
 
 export const INITIAL_GRENADES = 3;
 export const MAX_GRENADES = 5;
-export const GRENADE_FUSE_SECONDS = 2.4;
+export const GRENADE_FUSE_SECONDS = 5.0;
 export const GRENADE_BLAST_RADIUS = 8.5;
 export const GRENADE_MAX_DAMAGE = 170;
 export const GRENADE_GRAVITY = 19.5;
 export const GRENADE_THROW_SPEED = 18.5;
+
+export interface GrenadeCookState {
+  cooking: boolean;
+  fuseRemaining: number;
+  maxFuse: number;
+  throwAnimTimer: number;
+}
+
+export function createInitialGrenadeCookState(): GrenadeCookState {
+  return {
+    cooking: false,
+    fuseRemaining: GRENADE_FUSE_SECONDS,
+    maxFuse: GRENADE_FUSE_SECONDS,
+    throwAnimTimer: 0,
+  };
+}
+
+export function startGrenadeCook(state: GrenadeCookState): void {
+  state.cooking = true;
+  state.fuseRemaining = state.maxFuse;
+}
+
+export function cancelGrenadeCook(state: GrenadeCookState): void {
+  state.cooking = false;
+  state.fuseRemaining = state.maxFuse;
+}
+
+export function stepGrenadeCook(
+  state: GrenadeCookState,
+  dt: number,
+): { explodedInHand: boolean } {
+  const clampedDt = Math.min(Math.max(dt, 0), 0.15);
+  if (state.throwAnimTimer > 0) {
+    state.throwAnimTimer = Math.max(0, state.throwAnimTimer - clampedDt);
+  }
+  if (!state.cooking) return { explodedInHand: false };
+  state.fuseRemaining = Math.max(0, state.fuseRemaining - clampedDt);
+  if (state.fuseRemaining <= 0) {
+    state.cooking = false;
+    state.fuseRemaining = state.maxFuse;
+    return { explodedInHand: true };
+  }
+  return { explodedInHand: false };
+}
 
 export interface GrenadeLogicState {
   id: string;
@@ -1478,6 +1708,7 @@ export function createThrownGrenade(
   originZ: number,
   yaw: number,
   pitch: number,
+  fuseRemainingOverride?: number,
 ): GrenadeLogicState {
   const cosP = Math.cos(pitch);
   const sinP = Math.sin(pitch);
@@ -1489,6 +1720,11 @@ export function createThrownGrenade(
   const dirY = sinP;
   const dirZ = -cosY * cosP;
 
+  const safeFuse =
+    typeof fuseRemainingOverride === 'number' && Number.isFinite(fuseRemainingOverride)
+      ? Math.max(0.12, Math.min(GRENADE_FUSE_SECONDS, fuseRemainingOverride))
+      : GRENADE_FUSE_SECONDS;
+
   return {
     id,
     ownerId,
@@ -1498,7 +1734,7 @@ export function createThrownGrenade(
     vx: dirX * GRENADE_THROW_SPEED,
     vy: dirY * GRENADE_THROW_SPEED + 4.2,
     vz: dirZ * GRENADE_THROW_SPEED,
-    fuseRemaining: GRENADE_FUSE_SECONDS,
+    fuseRemaining: safeFuse,
     exploded: false,
   };
 }
@@ -1885,6 +2121,269 @@ export function recordCareerMatchDelta(
     matchesPlayed: profile.matchesPlayed + (delta.matchStarted ? 1 : 0),
   };
 }
+
+// ==================== MULTIPLAYER KILL FEED LIFECYCLE ====================
+
+export const KILL_FEED_VISIBLE_MS = 6400;
+export const KILL_FEED_EXIT_MS = 380;
+export const KILL_FEED_MAX_ACTIVE = 4;
+
+export interface KillFeedLifecycleItem {
+  id: number;
+  timestamp: number;
+  exiting?: boolean;
+  exitStartedAt?: number;
+}
+
+/**
+ * Transitions expired or overflowed kill-feed entries into an `exiting` state so the HUD
+ * can play a smooth CSS slide-out animation for `KILL_FEED_EXIT_MS` before removing them.
+ */
+export function reconcileKillFeedItems<T extends KillFeedLifecycleItem>(
+  items: readonly T[],
+  nowMs: number,
+): { items: T[]; changed: boolean } {
+  if (items.length === 0) {
+    return { items: items as T[], changed: false };
+  }
+
+  let changed = false;
+  let activeCount = 0;
+  const next: T[] = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.exiting) {
+      const started = item.exitStartedAt ?? item.timestamp + KILL_FEED_VISIBLE_MS;
+      if (nowMs - started >= KILL_FEED_EXIT_MS) {
+        changed = true;
+        continue;
+      }
+      next.push(item);
+      continue;
+    }
+
+    const expired = nowMs - item.timestamp >= KILL_FEED_VISIBLE_MS;
+    const overflowed = activeCount >= KILL_FEED_MAX_ACTIVE;
+    if (expired || overflowed) {
+      changed = true;
+      next.push({
+        ...item,
+        exiting: true,
+        exitStartedAt: nowMs,
+      });
+    } else {
+      activeCount += 1;
+      next.push(item);
+    }
+  }
+
+  return { items: changed ? next : (items as T[]), changed };
+}
+
+// ==================== INTERACTIVE COMBAT TUTORIAL STATE MACHINE ====================
+
+export type TutorialStepId =
+  | 'move'
+  | 'look'
+  | 'kill_zombie'
+  | 'reload'
+  | 'grenade'
+  | 'knife'
+  | 'complete';
+
+export type TutorialHighlightTarget =
+  | 'move'
+  | 'aim'
+  | 'fire'
+  | 'reload'
+  | 'grenade'
+  | 'knife'
+  | 'none';
+
+export interface TutorialStepMeta {
+  id: TutorialStepId;
+  stepNumber: number;
+  totalSteps: number;
+  badge: string;
+  title: string;
+  instruction: string;
+  controlHintDesktop: string;
+  controlHintMobile: string;
+  highlight: TutorialHighlightTarget;
+}
+
+export const TUTORIAL_STEPS: readonly TutorialStepMeta[] = [
+  {
+    id: 'move',
+    stepNumber: 1,
+    totalSteps: 6,
+    badge: 'STEP 1 · MOVEMENT',
+    title: 'AAGE BADHO (MOVE FORWARD)',
+    instruction: 'Aage badhne ke liye W key ya Left Joystick ko aage push karo.',
+    controlHintDesktop: 'Press W / A / S / D to Walk',
+    controlHintMobile: 'Push Left Joystick Forward',
+    highlight: 'move',
+  },
+  {
+    id: 'look',
+    stepNumber: 2,
+    totalSteps: 6,
+    badge: 'STEP 2 · AIM & LOOK',
+    title: 'CAMERA GHUMAO & ZOMBIE PAR AIM KARO',
+    instruction: 'Mouse hilao ya right screen drag karke saamne khade Zombie par crosshair lao.',
+    controlHintDesktop: 'Click Arena & Move Mouse to Aim',
+    controlHintMobile: 'Drag Right Side of Screen to Aim',
+    highlight: 'aim',
+  },
+  {
+    id: 'kill_zombie',
+    stepNumber: 3,
+    totalSteps: 6,
+    badge: 'STEP 3 · COMBAT FIRE',
+    title: 'SAAMNE KHADE ZOMBIE KO MAARO!',
+    instruction: 'FIRE button (Left Click / Fire Icon) dabakar target Zombie ko eliminate karo.',
+    controlHintDesktop: 'Left Click (LMB) to Fire · Right Click to Scope',
+    controlHintMobile: 'Tap FIRE Button to Shoot Zombie',
+    highlight: 'fire',
+  },
+  {
+    id: 'reload',
+    stepNumber: 4,
+    totalSteps: 6,
+    badge: 'STEP 4 · RELOAD',
+    title: 'APNI GUN RELOAD KARO',
+    instruction: 'R key ya Reload button dabakar magazine full karo (empty mag auto-reloads!).',
+    controlHintDesktop: 'Press R to Reload Magazine',
+    controlHintMobile: 'Tap RELOAD Icon',
+    highlight: 'reload',
+  },
+  {
+    id: 'grenade',
+    stepNumber: 5,
+    totalSteps: 6,
+    badge: 'STEP 5 · V40 GRENADE (5s TIMER)',
+    title: 'GRENADE HAATH ME LO AUR FEKO',
+    instruction: 'G key ya Grenade button dabao, phir Fire dabakar 5 sec timer ke sath feko!',
+    controlHintDesktop: 'Press G to Hold Grenade · Hold/Click LMB to Throw (5s)',
+    controlHintMobile: 'Tap Grenade Icon · Hold/Tap FIRE to Throw (5s)',
+    highlight: 'grenade',
+  },
+  {
+    id: 'knife',
+    stepNumber: 6,
+    totalSteps: 6,
+    badge: 'STEP 6 · COMBAT KNIFE',
+    title: 'KNIFE NIKALO & SLASH KARO',
+    instruction: 'Ammo khatam hone par Knife auto-equip hota hai — Slot 4 / V dabao aur Fire se slash karo!',
+    controlHintDesktop: 'Press 4 or V for Knife · Left Click to Slash',
+    controlHintMobile: 'Tap KNIFE Slot · Tap FIRE to Slash',
+    highlight: 'knife',
+  },
+  {
+    id: 'complete',
+    stepNumber: 6,
+    totalSteps: 6,
+    badge: 'TRAINING COMPLETE',
+    title: 'SHABAASH! WAVE 1 SHURU HO RAHI HAI!',
+    instruction: 'Saare controls seekh liye — ab Zombies ki Wave 1 ka saamna karo!',
+    controlHintDesktop: 'Launching Wave 1...',
+    controlHintMobile: 'Launching Wave 1...',
+    highlight: 'none',
+  },
+] as const;
+
+export function getTutorialStepMeta(id: TutorialStepId): TutorialStepMeta {
+  return TUTORIAL_STEPS.find((s) => s.id === id) ?? TUTORIAL_STEPS[0];
+}
+
+export interface CombatTutorialState {
+  active: boolean;
+  step: TutorialStepId;
+  movedDistance: number;
+  lookedRadians: number;
+  zombieKilled: boolean;
+  reloaded: boolean;
+  grenadeThrown: boolean;
+  knifeSlashed: boolean;
+  completeTimer: number;
+}
+
+export function createCombatTutorialState(active = false): CombatTutorialState {
+  return {
+    active,
+    step: 'move',
+    movedDistance: 0,
+    lookedRadians: 0,
+    zombieKilled: false,
+    reloaded: false,
+    grenadeThrown: false,
+    knifeSlashed: false,
+    completeTimer: 0,
+  };
+}
+
+export interface TutorialTickEvents {
+  distanceMoved?: number;
+  lookRadiansDelta?: number;
+  zombieKilledNow?: boolean;
+  reloadedNow?: boolean;
+  grenadeThrownNow?: boolean;
+  knifeSlashedNow?: boolean;
+  dt?: number;
+}
+
+export function stepCombatTutorial(
+  state: CombatTutorialState,
+  events: TutorialTickEvents,
+): { stepAdvanced: boolean; launchWave1Now: boolean } {
+  if (!state.active) {
+    return { stepAdvanced: false, launchWave1Now: false };
+  }
+
+  let stepAdvanced = false;
+  if (events.distanceMoved && events.distanceMoved > 0) {
+    state.movedDistance += events.distanceMoved;
+  }
+  if (events.lookRadiansDelta && events.lookRadiansDelta > 0) {
+    state.lookedRadians += events.lookRadiansDelta;
+  }
+  if (events.zombieKilledNow) state.zombieKilled = true;
+  if (events.reloadedNow) state.reloaded = true;
+  if (events.grenadeThrownNow) state.grenadeThrown = true;
+  if (events.knifeSlashedNow) state.knifeSlashed = true;
+
+  if (state.step === 'move' && state.movedDistance >= 1.8) {
+    state.step = 'look';
+    stepAdvanced = true;
+  } else if (state.step === 'look' && (state.lookedRadians >= 0.22 || state.zombieKilled)) {
+    state.step = state.zombieKilled ? 'reload' : 'kill_zombie';
+    stepAdvanced = true;
+  } else if (state.step === 'kill_zombie' && state.zombieKilled) {
+    state.step = 'reload';
+    stepAdvanced = true;
+  } else if (state.step === 'reload' && state.reloaded) {
+    state.step = 'grenade';
+    stepAdvanced = true;
+  } else if (state.step === 'grenade' && state.grenadeThrown) {
+    state.step = 'knife';
+    stepAdvanced = true;
+  } else if (state.step === 'knife' && state.knifeSlashed) {
+    state.step = 'complete';
+    state.completeTimer = 2.0;
+    stepAdvanced = true;
+  } else if (state.step === 'complete') {
+    const dt = Math.min(Math.max(events.dt ?? 0, 0), 0.2);
+    state.completeTimer = Math.max(0, state.completeTimer - dt);
+    if (state.completeTimer <= 0) {
+      state.active = false;
+      return { stepAdvanced: false, launchWave1Now: true };
+    }
+  }
+
+  return { stepAdvanced, launchWave1Now: false };
+}
+
 
 
 

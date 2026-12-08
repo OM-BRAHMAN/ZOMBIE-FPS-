@@ -1,8 +1,9 @@
-extends Particles
+extends GPUParticles3D
 
-export(NodePath) var timer;
+@export var timer : Timer
 
 func _ready() -> void:
-	timer = get_node(timer);
-	
-	timer.connect("timeout", self, "queue_free");
+	if timer == null and has_node("timer"):
+		timer = $timer
+	if timer != null:
+		timer.timeout.connect(queue_free)

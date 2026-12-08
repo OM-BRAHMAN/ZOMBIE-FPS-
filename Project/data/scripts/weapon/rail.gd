@@ -1,12 +1,17 @@
-extends Spatial
+extends Node3D
 
-var speed : float = 200;
-export(NodePath) var timer;
+var speed : float = 200.0
+@export var timer : Timer
 
 func _ready() -> void:
-	$mesh.translation.z = -$mesh.mesh.mid_height/2;
-	timer = get_node(timer);
-	timer.connect("timeout", self, "queue_free");
+	var mesh_node : MeshInstance3D = $mesh as MeshInstance3D
+	if mesh_node != null and mesh_node.mesh is CapsuleMesh:
+		var capsule : CapsuleMesh = mesh_node.mesh as CapsuleMesh
+		mesh_node.position.z = -capsule.height * 0.5
+	if timer == null and has_node("timer"):
+		timer = $timer
+	if timer != null:
+		timer.timeout.connect(queue_free)
 
-func _process(_delta) -> void:
-	translation -= (global_transform.basis.z * speed) * _delta;
+func _process(delta : float) -> void:
+	position -= (global_transform.basis.z * speed) * delta

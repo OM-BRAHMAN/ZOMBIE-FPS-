@@ -94,12 +94,12 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
                 <circle cx="14" cy="14" r="2" fill="#ef4444" />
               </svg>
               <div className="font-display text-lg lg:text-2xl font-bold tracking-[0.16em] leading-none">
-                <span className="text-white">DEADLY</span>{' '}
-                <span className="text-amber-400">WORLD</span>
+                <span className="text-white">MOBILE</span>{' '}
+                <span className="text-amber-400">INDIA</span>
               </div>
             </div>
             <span className="mt-1.5 font-hud-mono text-[10px] lg:text-[11px] uppercase tracking-[0.2em] text-stone-200/90 hud-text-shadow">
-              Battlegrounds Account Login
+              OM GAMES · Battlegrounds Account Login
             </span>
           </div>
 
@@ -107,7 +107,7 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
             data-testid="login-creator-credit"
             className="text-right font-display text-xs lg:text-sm font-bold uppercase tracking-[0.22em] text-amber-400 hud-text-shadow whitespace-nowrap"
           >
-            MADE BY OM BRAHMAN
+            OM GAMES · MADE BY OM BRAHMAN
           </div>
         </div>
 

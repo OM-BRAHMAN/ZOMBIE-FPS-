@@ -1,12 +1,19 @@
 import React from 'react';
 import type { HudSnapshot } from '../game/fpsEngine';
-import type { AudioMixSettings, HudLayoutSettings } from '../game/fpsRules';
+import {
+  getGraphicsModePreset,
+  GRAPHICS_MODES,
+  type AudioMixSettings,
+  type GraphicsModeId,
+  type HudLayoutSettings,
+} from '../game/fpsRules';
 
 interface TitleAndPauseModalsProps {
   hud: HudSnapshot;
   touchEnabled: boolean;
   detectedDevice: 'mobile' | 'pc';
   audioMix: AudioMixSettings;
+  graphicsMode: GraphicsModeId;
   touchSensitivity: number;
   hudLayout: HudLayoutSettings;
   settingsOpen: boolean;
@@ -20,6 +27,7 @@ interface TitleAndPauseModalsProps {
   onReturnTitle: () => void;
   onToggleTouch: () => void;
   onToggleMute: () => void;
+  onChangeGraphicsMode: (mode: GraphicsModeId) => void;
   onChangeSfxVolume: (val: number) => void;
   onChangeMusicVolume: (val: number) => void;
   onOpenHudEditor: () => void;
@@ -33,6 +41,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
   touchEnabled,
   detectedDevice,
   audioMix,
+  graphicsMode,
   touchSensitivity,
   hudLayout,
   settingsOpen,
@@ -46,6 +55,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
   onReturnTitle,
   onToggleTouch,
   onToggleMute,
+  onChangeGraphicsMode,
   onChangeSfxVolume,
   onChangeMusicVolume,
   onOpenHudEditor,
@@ -56,6 +66,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
   const [copiedRoomLink, setCopiedRoomLink] = React.useState(false);
   const sfxPct = Math.round(audioMix.sfxVolume * 100);
   const musicPct = Math.round(audioMix.musicVolume * 100);
+  const activeGraphics = getGraphicsModePreset(graphicsMode);
 
   // Start-Screen Settings Modal (DEADLY WORLD tactical styling)
   if (hud.phase === 'title' && settingsOpen) {
@@ -141,6 +152,52 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
                 >
                   {audioMix.muted ? 'Muted' : 'Audio On'}
                 </button>
+              </div>
+            </div>
+
+            {/* 5-Tier Anti-Blur Graphics Quality Selector */}
+            <div
+              data-testid="settings-graphics-section"
+              className="p-3 border"
+              style={{
+                backgroundColor: 'rgba(255, 255, 255, 0.03)',
+                borderColor: 'rgba(245, 158, 11, 0.28)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-xs font-display font-bold uppercase tracking-wider text-white">
+                  Graphics Mode
+                </span>
+                <span
+                  data-testid="label-graphics-mode"
+                  className="font-hud-mono text-[10px] font-bold uppercase text-amber-400"
+                >
+                  {activeGraphics.label} · {activeGraphics.tagline}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {GRAPHICS_MODES.map((mode) => {
+                  const selected = graphicsMode === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      data-testid={`btn-graphics-${mode.id}`}
+                      aria-pressed={selected}
+                      onClick={() => onChangeGraphicsMode(mode.id)}
+                      className="min-h-[36px] px-1 text-[11px] font-display font-bold uppercase tracking-wide border transition-colors"
+                      style={{
+                        backgroundColor: selected
+                          ? 'rgba(245, 158, 11, 0.92)'
+                          : 'rgba(15, 23, 42, 0.85)',
+                        borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
+                        color: selected ? '#0c0f14' : '#e2e8f0',
+                      }}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -476,6 +533,43 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
               >
                 Customize HUD
               </button>
+            </div>
+
+            {/* Live In-Game Graphics Mode Switcher (Low / Normal / Max / Ultra / Advanced) */}
+            <div data-testid="pause-graphics-section" className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-stone-200 font-medium">Graphics Mode</span>
+                <span
+                  data-testid="pause-graphics-label"
+                  className="font-hud-mono text-[10px] font-bold uppercase text-amber-400"
+                >
+                  {activeGraphics.label} · Anti-Blur
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {GRAPHICS_MODES.map((mode) => {
+                  const selected = graphicsMode === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      data-testid={`pause-graphics-${mode.id}`}
+                      aria-pressed={selected}
+                      onClick={() => onChangeGraphicsMode(mode.id)}
+                      className="min-h-[32px] px-1 text-[10px] font-display font-bold uppercase tracking-wide border transition-colors"
+                      style={{
+                        backgroundColor: selected
+                          ? 'rgba(245, 158, 11, 0.92)'
+                          : 'rgba(15, 23, 42, 0.85)',
+                        borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
+                        color: selected ? '#0c0f14' : '#e2e8f0',
+                      }}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">

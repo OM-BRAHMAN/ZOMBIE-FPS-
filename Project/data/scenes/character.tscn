@@ -1,0 +1,454 @@
+[gd_scene load_steps=52 format=3]
+
+[ext_resource type="Script" path="res://data/scripts/character/movement.gd" id="1_move"]
+[ext_resource type="Script" path="res://data/scripts/character/head.gd" id="2_head"]
+[ext_resource type="Script" path="res://data/scripts/character/camera.gd" id="3_cam"]
+[ext_resource type="Script" path="res://data/scripts/character/animation.gd" id="4_anim"]
+[ext_resource type="Script" path="res://data/scripts/character/footsteep.gd" id="5_foot"]
+[ext_resource type="Script" path="res://data/scripts/character/hud.gd" id="6_hud"]
+[ext_resource type="Script" path="res://data/scripts/weapon/weapons.gd" id="7_weapons"]
+[ext_resource type="PackedScene" path="res://data/models/weapons/mk_23/scene.gltf" id="8_mk23_gltf"]
+[ext_resource type="PackedScene" path="res://data/models/weapons/glock_17/scene.gltf" id="9_glock_gltf"]
+[ext_resource type="PackedScene" path="res://data/models/weapons/kriss/scene.gltf" id="10_kriss_gltf"]
+[ext_resource type="Texture2D" path="res://data/textures/crosshair.png" id="11_crosshair"]
+[ext_resource type="Texture2D" path="res://data/textures/fire.png" id="12_fire_tex"]
+[ext_resource type="Texture2D" path="res://data/textures/smoke.png" id="13_smoke_tex"]
+[ext_resource type="FontFile" path="res://data/fonts/bonard.ttf" id="14_font"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/mk_23/fire.ogg" id="15_mk23_fire"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/mk_23/out.ogg" id="16_mk23_out"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/mk_23/reload.ogg" id="17_mk23_rel"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/mk_23/draw.ogg" id="18_mk23_draw"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/glock_17/fire.ogg" id="19_glock_fire"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/glock_17/out.ogg" id="20_glock_out"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/glock_17/reload.ogg" id="21_glock_rel"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/glock_17/draw.ogg" id="22_glock_draw"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/kriss/shoot.ogg" id="23_kriss_fire"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/kriss/out.ogg" id="24_kriss_out"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/kriss/reload.ogg" id="25_kriss_rel"]
+[ext_resource type="AudioStream" path="res://data/audios/weapons/kriss/draw.ogg" id="26_kriss_draw"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/concrete/0.ogg" id="27_fc0"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/concrete/1.ogg" id="28_fc1"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/concrete/2.ogg" id="29_fc2"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/concrete/3.ogg" id="30_fc3"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/concrete/4.ogg" id="31_fc4"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/concrete/5.ogg" id="32_fc5"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/concrete/6.ogg" id="33_fc6"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/grass/0.ogg" id="34_fg0"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/grass/1.ogg" id="35_fg1"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/grass/2.ogg" id="36_fg2"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/grass/3.ogg" id="37_fg3"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/grass/4.ogg" id="38_fg4"]
+[ext_resource type="AudioStream" path="res://data/audios/character/footsteep/grass/5.ogg" id="39_fg5"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
+radius = 0.45
+height = 2.0
+
+[sub_resource type="Animation" id="Animation_idle"]
+resource_name = "idle"
+length = 2.0
+loop_mode = 1
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("camera:position")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0, 1, 2),
+"transitions": PackedFloat32Array(1, 1, 1),
+"update": 0,
+"values": [Vector3(0, 0, 0), Vector3(0, 0.025, 0), Vector3(0, 0, 0)]
+}
+
+[sub_resource type="Animation" id="Animation_walk"]
+resource_name = "walk"
+length = 0.6
+loop_mode = 1
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("camera:position")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0, 0.15, 0.3, 0.45, 0.6),
+"transitions": PackedFloat32Array(1, 1, 1, 1, 1),
+"update": 0,
+"values": [Vector3(0, 0, 0), Vector3(-0.04, 0.05, 0), Vector3(0, 0, 0), Vector3(0.04, 0.05, 0), Vector3(0, 0, 0)]
+}
+
+[sub_resource type="Animation" id="Animation_sprint"]
+resource_name = "sprint"
+length = 0.45
+loop_mode = 1
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("camera:position")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0, 0.11, 0.225, 0.34, 0.45),
+"transitions": PackedFloat32Array(1, 1, 1, 1, 1),
+"update": 0,
+"values": [Vector3(0, 0, 0), Vector3(-0.07, 0.08, 0), Vector3(0, -0.02, 0), Vector3(0.07, 0.08, 0), Vector3(0, 0, 0)]
+}
+
+[sub_resource type="Animation" id="Animation_jump"]
+resource_name = "jump"
+length = 0.35
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("camera:position")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0, 0.14, 0.35),
+"transitions": PackedFloat32Array(1, 1, 1),
+"update": 0,
+"values": [Vector3(0, 0, 0), Vector3(0, -0.09, 0), Vector3(0, 0, 0)]
+}
+
+[sub_resource type="AnimationLibrary" id="AnimationLibrary_char"]
+_data = {
+"idle": SubResource("Animation_idle"),
+"jump": SubResource("Animation_jump"),
+"sprint": SubResource("Animation_sprint"),
+"walk": SubResource("Animation_walk")
+}
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_fire"]
+direction = Vector3(0, 0, -1)
+spread = 18.0
+initial_velocity_min = 2.0
+initial_velocity_max = 4.0
+gravity = Vector3(0, 0, 0)
+scale_min = 0.08
+scale_max = 0.16
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_fire"]
+transparency = 1
+blend_mode = 1
+billboard_mode = 3
+particles_anim_h_frames = 1
+particles_anim_v_frames = 1
+particles_anim_loop = false
+albedo_texture = ExtResource("12_fire_tex")
+emission_enabled = true
+emission = Color(1, 0.65, 0.2, 1)
+emission_energy_multiplier = 4.0
+
+[sub_resource type="QuadMesh" id="QuadMesh_fire"]
+material = SubResource("StandardMaterial3D_fire")
+size = Vector2(0.18, 0.18)
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_smoke"]
+direction = Vector3(0, 1, -1)
+spread = 28.0
+initial_velocity_min = 0.5
+initial_velocity_max = 1.4
+gravity = Vector3(0, 0.6, 0)
+scale_min = 0.1
+scale_max = 0.25
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_smoke"]
+transparency = 1
+billboard_mode = 3
+particles_anim_h_frames = 1
+particles_anim_v_frames = 1
+particles_anim_loop = false
+albedo_color = Color(0.8, 0.8, 0.8, 0.35)
+albedo_texture = ExtResource("13_smoke_tex")
+
+[sub_resource type="QuadMesh" id="QuadMesh_smoke"]
+material = SubResource("StandardMaterial3D_smoke")
+size = Vector2(0.22, 0.22)
+
+[node name="character" type="CharacterBody3D" groups=["player"]]
+script = ExtResource("1_move")
+
+[node name="collision" type="CollisionShape3D" parent="."]
+shape = SubResource("CapsuleShape3D_body")
+
+[node name="feet" type="RayCast3D" parent="."]
+target_position = Vector3(0, -1.25, 0)
+
+[node name="footsteep" type="Node3D" parent="."]
+script = ExtResource("5_foot")
+feet = NodePath("../feet")
+character = NodePath("..")
+
+[node name="concrete" type="Node3D" parent="footsteep"]
+
+[node name="0" type="AudioStreamPlayer3D" parent="footsteep/concrete"]
+stream = ExtResource("27_fc0")
+
+[node name="1" type="AudioStreamPlayer3D" parent="footsteep/concrete"]
+stream = ExtResource("28_fc1")
+
+[node name="2" type="AudioStreamPlayer3D" parent="footsteep/concrete"]
+stream = ExtResource("29_fc2")
+
+[node name="3" type="AudioStreamPlayer3D" parent="footsteep/concrete"]
+stream = ExtResource("30_fc3")
+
+[node name="4" type="AudioStreamPlayer3D" parent="footsteep/concrete"]
+stream = ExtResource("31_fc4")
+
+[node name="5" type="AudioStreamPlayer3D" parent="footsteep/concrete"]
+stream = ExtResource("32_fc5")
+
+[node name="6" type="AudioStreamPlayer3D" parent="footsteep/concrete"]
+stream = ExtResource("33_fc6")
+
+[node name="grass" type="Node3D" parent="footsteep"]
+
+[node name="0" type="AudioStreamPlayer3D" parent="footsteep/grass"]
+stream = ExtResource("34_fg0")
+
+[node name="1" type="AudioStreamPlayer3D" parent="footsteep/grass"]
+stream = ExtResource("35_fg1")
+
+[node name="2" type="AudioStreamPlayer3D" parent="footsteep/grass"]
+stream = ExtResource("36_fg2")
+
+[node name="3" type="AudioStreamPlayer3D" parent="footsteep/grass"]
+stream = ExtResource("37_fg3")
+
+[node name="4" type="AudioStreamPlayer3D" parent="footsteep/grass"]
+stream = ExtResource("38_fg4")
+
+[node name="5" type="AudioStreamPlayer3D" parent="footsteep/grass"]
+stream = ExtResource("39_fg5")
+
+[node name="head" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
+script = ExtResource("2_head")
+character = NodePath("..")
+
+[node name="ceiling_ray" type="RayCast3D" parent="head"]
+target_position = Vector3(0, 1, 0)
+
+[node name="neck" type="Node3D" parent="head"]
+
+[node name="camera" type="Camera3D" parent="head/neck"]
+current = true
+fov = 70.0
+near = 0.02
+script = ExtResource("3_cam")
+
+[node name="animation" type="AnimationPlayer" parent="head/neck"]
+libraries = {
+"": SubResource("AnimationLibrary_char")
+}
+script = ExtResource("4_anim")
+character = NodePath("../../..")
+
+[node name="weapons" type="Node3D" parent="."]
+script = ExtResource("7_weapons")
+character = NodePath("..")
+head = NodePath("../head")
+neck = NodePath("../head/neck")
+camera = NodePath("../head/neck/camera")
+
+[node name="mk_23" type="Node3D" parent="weapons"]
+
+[node name="mesh" parent="weapons/mk_23" instance=ExtResource("8_mk23_gltf")]
+transform = Transform3D(-0.08, 0, 0, 0, 0.08, 0, 0, 0, -0.08, 0.09, -0.14, -0.28)
+
+[node name="barrel" type="Marker3D" parent="weapons/mk_23"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.09, -0.08, -0.62)
+
+[node name="ray" type="RayCast3D" parent="weapons/mk_23"]
+target_position = Vector3(0, 0, -120)
+
+[node name="audio" type="Node3D" parent="weapons/mk_23"]
+
+[node name="shoot" type="AudioStreamPlayer" parent="weapons/mk_23/audio"]
+stream = ExtResource("15_mk23_fire")
+
+[node name="out" type="AudioStreamPlayer" parent="weapons/mk_23/audio"]
+stream = ExtResource("16_mk23_out")
+
+[node name="reload" type="AudioStreamPlayer" parent="weapons/mk_23/audio"]
+stream = ExtResource("17_mk23_rel")
+
+[node name="draw" type="AudioStreamPlayer" parent="weapons/mk_23/audio"]
+stream = ExtResource("18_mk23_draw")
+
+[node name="effect" type="Node3D" parent="weapons/mk_23"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.09, -0.08, -0.62)
+
+[node name="shoot" type="OmniLight3D" parent="weapons/mk_23/effect"]
+light_color = Color(1, 0.78, 0.42, 1)
+light_energy = 0.0
+omni_range = 4.0
+
+[node name="fire" type="GPUParticles3D" parent="weapons/mk_23/effect"]
+cast_shadow = 0
+emitting = false
+amount = 6
+lifetime = 0.08
+one_shot = true
+explosiveness = 1.0
+process_material = SubResource("ParticleProcessMaterial_fire")
+draw_pass_1 = SubResource("QuadMesh_fire")
+
+[node name="smoke" type="GPUParticles3D" parent="weapons/mk_23/effect"]
+cast_shadow = 0
+emitting = false
+amount = 8
+lifetime = 0.35
+one_shot = true
+explosiveness = 0.8
+process_material = SubResource("ParticleProcessMaterial_smoke")
+draw_pass_1 = SubResource("QuadMesh_smoke")
+
+[node name="glock_17" type="Node3D" parent="weapons"]
+visible = false
+
+[node name="mesh" parent="weapons/glock_17" instance=ExtResource("9_glock_gltf")]
+transform = Transform3D(-0.08, 0, 0, 0, 0.08, 0, 0, 0, -0.08, 0.09, -0.14, -0.28)
+
+[node name="barrel" type="Marker3D" parent="weapons/glock_17"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.09, -0.08, -0.58)
+
+[node name="ray" type="RayCast3D" parent="weapons/glock_17"]
+target_position = Vector3(0, 0, -120)
+
+[node name="audio" type="Node3D" parent="weapons/glock_17"]
+
+[node name="shoot" type="AudioStreamPlayer" parent="weapons/glock_17/audio"]
+stream = ExtResource("19_glock_fire")
+
+[node name="out" type="AudioStreamPlayer" parent="weapons/glock_17/audio"]
+stream = ExtResource("20_glock_out")
+
+[node name="reload" type="AudioStreamPlayer" parent="weapons/glock_17/audio"]
+stream = ExtResource("21_glock_rel")
+
+[node name="draw" type="AudioStreamPlayer" parent="weapons/glock_17/audio"]
+stream = ExtResource("22_glock_draw")
+
+[node name="effect" type="Node3D" parent="weapons/glock_17"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.09, -0.08, -0.58)
+
+[node name="shoot" type="OmniLight3D" parent="weapons/glock_17/effect"]
+light_color = Color(1, 0.78, 0.42, 1)
+light_energy = 0.0
+omni_range = 4.0
+
+[node name="fire" type="GPUParticles3D" parent="weapons/glock_17/effect"]
+cast_shadow = 0
+emitting = false
+amount = 6
+lifetime = 0.08
+one_shot = true
+explosiveness = 1.0
+process_material = SubResource("ParticleProcessMaterial_fire")
+draw_pass_1 = SubResource("QuadMesh_fire")
+
+[node name="smoke" type="GPUParticles3D" parent="weapons/glock_17/effect"]
+cast_shadow = 0
+emitting = false
+amount = 8
+lifetime = 0.35
+one_shot = true
+explosiveness = 0.8
+process_material = SubResource("ParticleProcessMaterial_smoke")
+draw_pass_1 = SubResource("QuadMesh_smoke")
+
+[node name="kriss" type="Node3D" parent="weapons"]
+visible = false
+
+[node name="mesh" parent="weapons/kriss" instance=ExtResource("10_kriss_gltf")]
+transform = Transform3D(-0.08, 0, 0, 0, 0.08, 0, 0, 0, -0.08, 0.09, -0.15, -0.32)
+
+[node name="barrel" type="Marker3D" parent="weapons/kriss"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.09, -0.08, -0.72)
+
+[node name="ray" type="RayCast3D" parent="weapons/kriss"]
+target_position = Vector3(0, 0, -140)
+
+[node name="audio" type="Node3D" parent="weapons/kriss"]
+
+[node name="shoot" type="AudioStreamPlayer" parent="weapons/kriss/audio"]
+stream = ExtResource("23_kriss_fire")
+
+[node name="out" type="AudioStreamPlayer" parent="weapons/kriss/audio"]
+stream = ExtResource("24_kriss_out")
+
+[node name="reload" type="AudioStreamPlayer" parent="weapons/kriss/audio"]
+stream = ExtResource("25_kriss_rel")
+
+[node name="draw" type="AudioStreamPlayer" parent="weapons/kriss/audio"]
+stream = ExtResource("26_kriss_draw")
+
+[node name="effect" type="Node3D" parent="weapons/kriss"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.09, -0.08, -0.72)
+
+[node name="shoot" type="OmniLight3D" parent="weapons/kriss/effect"]
+light_color = Color(1, 0.78, 0.42, 1)
+light_energy = 0.0
+omni_range = 4.5
+
+[node name="fire" type="GPUParticles3D" parent="weapons/kriss/effect"]
+cast_shadow = 0
+emitting = false
+amount = 6
+lifetime = 0.07
+one_shot = true
+explosiveness = 1.0
+process_material = SubResource("ParticleProcessMaterial_fire")
+draw_pass_1 = SubResource("QuadMesh_fire")
+
+[node name="smoke" type="GPUParticles3D" parent="weapons/kriss/effect"]
+cast_shadow = 0
+emitting = false
+amount = 8
+lifetime = 0.35
+one_shot = true
+explosiveness = 0.8
+process_material = SubResource("ParticleProcessMaterial_smoke")
+draw_pass_1 = SubResource("QuadMesh_smoke")
+
+[node name="hud" type="CanvasLayer" parent="."]
+layer = 10
+script = ExtResource("6_hud")
+weapon = NodePath("../weapons")
+weapon_hud = NodePath("weapon_hud")
+crosshair = NodePath("crosshair")
+
+[node name="weapon_hud" type="Node2D" parent="hud"]
+
+[node name="name" type="Label" parent="hud/weapon_hud"]
+offset_left = -20.0
+offset_top = -42.0
+offset_right = 150.0
+offset_bottom = -12.0
+theme_override_fonts/font = ExtResource("14_font")
+theme_override_font_sizes/font_size = 20
+text = "mk_23"
+
+[node name="bullets" type="Label" parent="hud/weapon_hud"]
+offset_left = -20.0
+offset_top = -12.0
+offset_right = 56.0
+offset_bottom = 32.0
+theme_override_fonts/font = ExtResource("14_font")
+theme_override_font_sizes/font_size = 34
+text = "12"
+
+[node name="ammo" type="Label" parent="hud/weapon_hud"]
+offset_left = 58.0
+offset_top = 4.0
+offset_right = 148.0
+offset_bottom = 32.0
+theme_override_fonts/font = ExtResource("14_font")
+theme_override_font_sizes/font_size = 22
+text = "36"
+
+[node name="crosshair" type="Sprite2D" parent="hud"]
+texture = ExtResource("11_crosshair")
