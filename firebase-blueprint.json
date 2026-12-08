@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated DEADLY WORLD operative profile storing confirmed battleground callsign, career stats, and 3D lobby character/weapon loadout (no PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "callsign": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16,
+          "pattern": "^[a-zA-Z0-9 _.-]+$",
+          "description": "Confirmed in-game operative name displayed in Lobby and Online TDM."
+        },
+        "nameConfirmed": {
+          "type": "boolean",
+          "description": "Whether the player explicitly confirmed their operative callsign after sign-in."
+        },
+        "totalKills": {
+          "type": "integer",
+          "description": "Cumulative career zombie and TDM kills."
+        },
+        "totalHeadshots": {
+          "type": "integer",
+          "description": "Cumulative career headshot eliminations."
+        },
+        "bestWave": {
+          "type": "integer",
+          "description": "Highest zombie survival wave reached."
+        },
+        "matchesPlayed": {
+          "type": "integer",
+          "description": "Total solo and multiplayer matches launched."
+        },
+        "characterId": {
+          "type": "string",
+          "enum": ["soldier_glb", "diesel_fbx"],
+          "description": "Active 3D lobby showcase character model."
+        },
+        "outfitId": {
+          "type": "string",
+          "enum": ["urban_ops", "desert_storm", "crimson_guard", "cobalt_strike"],
+          "description": "Equipped tactical outfit accent preset."
+        },
+        "primaryWeapon": {
+          "type": "string",
+          "enum": ["mk_23", "glock_17", "kriss"],
+          "description": "Equipped primary weapon for match deployment."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the operative profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "callsign",
+        "nameConfirmed",
+        "totalKills",
+        "totalHeadshots",
+        "bestWave",
+        "matchesPlayed",
+        "characterId",
+        "outfitId",
+        "primaryWeapon",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-private operative profile documents keyed by Firebase Auth UID."
+    }
+  }
+}

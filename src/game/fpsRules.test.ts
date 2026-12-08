@@ -1,0 +1,685 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyAmmoPickup,
+  applyBarrelDamage,
+  applyLookDelta,
+  applyPlayerDamage,
+  applyPlayerHeal,
+  applyZombieDamage,
+  attemptFire,
+  attemptReload,
+  clampHudLayout,
+  computeBarrelSplashDamage,
+  computeJoystickInput,
+  createInitialArsenal,
+  createInitialPlayer,
+  createZombieLogic,
+  CROUCH_EYE_HEIGHT,
+  determineZombieDrop,
+  detectIsTouchDevice,
+  getAmmoColorTier,
+  getWeaponConfig,
+  HEADSHOT_MULTIPLIER,
+  MAX_PITCH_RAD,
+  PLAYER_MAX_HP,
+  shouldShowRotateOverlay,
+  stepPlayerMovement,
+  stepZombieAi,
+  tickWeaponTimers,
+} from './fpsRules';
+
+test('virtual joystick deadzone, clamping, and auto-sprint ring', () => {
+  const insideDeadzone = computeJoystickInput(4, -3, 52, 0.14, 0.85);
+  assert.equal(insideDeadzone.x, 0);
+  assert.equal(insideDeadzone.y, 0);
+  assert.equal(insideDeadzone.autoSprint, false);
+
+  const farForward = computeJoystickInput(0, -120, 52, 0.14, 0.85);
+  assert.equal(farForward.knobY, -52);
+  assert.ok(farForward.y < -0.95);
+  assert.equal(farForward.autoSprint, true);
+
+  const strafeRight = computeJoystickInput(52, 0, 52, 0.14, 0.85);
+  assert.ok(strafeRight.x > 0.95);
+  assert.equal(strafeRight.autoSprint, false);
+});
+
+test('touch look delta integrates yaw and clamps pitch to +/-85 degrees', () => {
+  const turnRight = applyLookDelta(0, 0, 100, 0, 0.004);
+  assert.ok(turnRight.yaw < 0);
+  assert.equal(turnRight.pitch, 0);
+
+  const extremeUp = applyLookDelta(0, 0, 0, -5000, 0.01);
+  assert.equal(extremeUp.pitch, MAX_PITCH_RAD);
+
+  const extremeDown = applyLookDelta(0, 0, 0, 5000, 0.01);
+  assert.equal(extremeDown.pitch, -MAX_PITCH_RAD);
+});
+
+test('limited ammo firing, reload transfer, ammo pickup cap, and HUD tiers', () => {
+  const arsenal = createInitialArsenal();
+  const mk23 = arsenal.mk_23;
+  const cfg = getWeaponConfig('mk_23');
+
+  // Verify ammo is genuinely limited (not 999)
+  assert.equal(mk23.ammo, 36);
+  assert.ok(mk23.ammo < 100);
+
+  for (let i = 0; i < 12; i++) {
+    assert.equal(attemptFire(mk23, cfg), 'fired');
+    tickWeaponTimers(mk23, cfg.shotCooldown + 0.01);
+  }
+  assert.equal(mk23.bullets, 0);
+  assert.equal(getAmmoColorTier(mk23.bullets, mk23.maxBullets), 'critical');
+  assert.equal(attemptFire(mk23, cfg), 'empty');
+
+  tickWeaponTimers(mk23, 0.3);
+  assert.equal(attemptReload(mk23, cfg), true);
+  const done = tickWeaponTimers(mk23, cfg.reloadDuration + 0.01);
+  assert.equal(done.reloadCompleted, true);
+  assert.equal(mk23.bullets, 12);
+  assert.equal(mk23.ammo, 24);
+  assert.equal(getAmmoColorTier(mk23.bullets, mk23.maxBullets), 'normal');
+
+  // Ammo pickup replenishes reserve ammo without exceeding cap
+  const picked = applyAmmoPickup(arsenal, 'mk_23');
+  assert.equal(picked.activeAdded, cfg.pickupAmmo);
+  assert.equal(mk23.ammo, 36);
+});
+
+test('barrel damage and chain-reaction splash formula match barrel.gd', () => {
+  assert.equal(computeBarrelSplashDamage(0), 300);
+  assert.equal(computeBarrelSplashDamage(10), 250);
+  assert.equal(computeBarrelSplashDamage(20), 0);
+
+  const barrel = { id: 'b0', x: 0, z: 0, durability: 100, exploded: false };
+  assert.equal(applyBarrelDamage(barrel, 40).justExploded, false);
+  assert.equal(barrel.durability, 60);
+  assert.equal(applyBarrelDamage(barrel, 65).justExploded, true);
+  assert.equal(barrel.exploded, true);
+  assert.equal(applyBarrelDamage(barrel, 50).justExploded, false);
+});
+
+test('zombie damage, headshot multiplier, death state, and HP/Ammo drops', () => {
+  const z = createZombieLogic('z1', 'walker', -12, 10, 1);
+  const bodyHit = applyZombieDamage(z, 30, false);
+  assert.equal(bodyHit.dealtDamage, 30);
+  assert.equal(bodyHit.justDied, false);
+
+  const headHit = applyZombieDamage(z, 40, true);
+  assert.equal(headHit.dealtDamage, 40 * HEADSHOT_MULTIPLIER);
+  assert.equal(headHit.headshot, true);
+  assert.equal(headHit.justDied, true);
+  assert.equal(z.dead, true);
+
+  // Drop table awards both HP and Ammo across rolls
+  assert.equal(determineZombieDrop(40, PLAYER_MAX_HP, 0.7, 0.1), 'hp');
+  assert.equal(determineZombieDrop(100, PLAYER_MAX_HP, 0.2, 0.55), 'ammo');
+
+  // Player damage & heal bounds
+  const hurt = applyPlayerDamage(100, 35);
+  assert.equal(hurt.hp, 65);
+  assert.equal(hurt.dead, false);
+
+  const healed = applyPlayerHeal(hurt.hp, 28);
+  assert.equal(healed.hp, 93);
+  assert.equal(healed.healed, 28);
+
+  const lethal = applyPlayerDamage(20, 30);
+  assert.equal(lethal.hp, 0);
+  assert.equal(lethal.dead, true);
+});
+
+test('zombie AI chases player, separates from peers, and melee attacks in range', () => {
+  const z = createZombieLogic('z1', 'walker', -10, 10, 1);
+  const startDist = Math.hypot(0 - z.x, 10 - z.z);
+  for (let i = 0; i < 20; i++) {
+    stepZombieAi(z, 0, 10, [], [z], 0.05);
+  }
+  const endDist = Math.hypot(0 - z.x, 10 - z.z);
+  assert.ok(endDist < startDist - 1.5, 'Zombie should advance toward player');
+
+  // Move zombie into melee range and verify attack triggers
+  z.x = -1.2;
+  z.z = 10;
+  z.attackTimer = 0;
+  z.flinchTimer = 0;
+  const hit = stepZombieAi(z, 0, 10, [], [z], 0.05);
+  assert.equal(hit.attackedPlayer, true);
+  assert.ok(hit.damage > 0);
+});
+
+test('device auto-detection, landscape rotate-lock, and HUD layout clamping', () => {
+  assert.equal(
+    detectIsTouchDevice({
+      hasTouchPoints: false,
+      coarsePointer: false,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    }),
+    false,
+  );
+  assert.equal(
+    detectIsTouchDevice({
+      hasTouchPoints: true,
+      coarsePointer: true,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)',
+    }),
+    true,
+  );
+
+  // Portrait phone triggers rotate gate; landscape phone & desktop do not
+  assert.equal(shouldShowRotateOverlay({ width: 390, height: 844, isTouchDevice: true }), true);
+  assert.equal(shouldShowRotateOverlay({ width: 844, height: 390, isTouchDevice: true }), false);
+  assert.equal(shouldShowRotateOverlay({ width: 1440, height: 900, isTouchDevice: false }), false);
+
+  // HUD layout clamping
+  const clamped = clampHudLayout({ opacity: 0.1, controlScale: 3.0, offsets: { joystick: { x: 999, y: -999 }, actions: { x: 0, y: 0 }, weapons: { x: 0, y: 0 }, vitals: { x: 0, y: 0 } } });
+  assert.equal(clamped.opacity, 0.35);
+  assert.equal(clamped.controlScale, 1.25);
+  assert.equal(clamped.offsets.joystick.x, 220);
+  assert.equal(clamped.offsets.joystick.y, -180);
+});
+
+test('player movement, crouch interpolation, jump, and wall collision work cleanly', () => {
+  const player = createInitialPlayer();
+  const wall = [{ minX: 6.2, maxX: 7.8, minZ: -2, maxZ: 18 }];
+
+  for (let i = 0; i < 30; i++) {
+    stepPlayerMovement(player, { moveX: 0, moveZ: 0, sprint: false, crouch: true, jumpPressed: false }, wall, 0.04);
+  }
+  assert.ok(Math.abs(player.eyeHeight - CROUCH_EYE_HEIGHT) < 0.06);
+
+  const jumpRes = stepPlayerMovement(
+    player,
+    { moveX: 0, moveZ: 0, sprint: false, crouch: false, jumpPressed: true },
+    wall,
+    0.02,
+  );
+  assert.equal(jumpRes.jumped, true);
+  assert.equal(player.onGround, false);
+
+  player.x = 5.4;
+  player.z = 10;
+  player.yaw = 0;
+  for (let i = 0; i < 20; i++) {
+    stepPlayerMovement(player, { moveX: 1, moveZ: 0, sprint: false, crouch: false, jumpPressed: false }, wall, 0.04);
+  }
+  assert.ok(player.x <= 5.7, `Expected wall collision to keep x <= 5.7, got ${player.x}`);
+});
+
+test('multi-touch tracker supports 4+ simultaneous fingers without blocking instant taps', async () => {
+  const {
+    createMultiTouchState,
+    claimJoystickPointer,
+    releaseJoystickPointer,
+    pressFirePointer,
+    moveFirePointer,
+    releaseFirePointer,
+    pressJumpPointer,
+    releaseJumpPointer,
+    shouldAcceptInstantTap,
+  } = await import('./fpsRules');
+
+  const mt = createMultiTouchState();
+
+  // Finger 1 holds joystick
+  assert.equal(claimJoystickPointer(mt, 101), true);
+  // Finger 2 holds fire while joystick stays active
+  assert.equal(pressFirePointer(mt, 102, 700, 300), true);
+  assert.equal(mt.joyPointerId, 101);
+  assert.equal(mt.firePointers.has(102), true);
+
+  // Dragging Finger 2 on fire button tracks aim delta smoothly
+  const delta = moveFirePointer(mt, 102, 718, 292);
+  assert.deepEqual(delta, { dx: 18, dy: -8 });
+
+  // Finger 3 taps ADS immediately while Finger 1 (joystick) & Finger 2 (fire) remain held!
+  assert.equal(shouldAcceptInstantTap(mt, 'ads', 1000), true);
+  // Synthetic duplicate click 15ms later is rejected so ADS does not double-toggle
+  assert.equal(shouldAcceptInstantTap(mt, 'ads', 1015), false);
+  // Second intentional tap 120ms later works immediately
+  assert.equal(shouldAcceptInstantTap(mt, 'ads', 1120), true);
+
+  // Finger 4 hits Jump simultaneously
+  assert.equal(pressJumpPointer(mt, 104), true);
+  assert.equal(mt.jumpPointers.size, 1);
+
+  // Releasing Jump (104) does not disturb Joystick (101) or Fire (102)
+  assert.equal(releaseJumpPointer(mt, 104), false);
+  assert.equal(mt.joyPointerId, 101);
+  assert.equal(mt.firePointers.has(102), true);
+
+  // Releasing Fire (102) keeps Joystick (101) active
+  assert.equal(releaseFirePointer(mt, 102), false);
+  assert.equal(mt.joyPointerId, 101);
+
+  // Releasing Joystick (101) clears joystick cleanly
+  assert.equal(releaseJoystickPointer(mt, 101), true);
+  assert.equal(mt.joyPointerId, null);
+});
+
+test('independent SFX and background music volume clamping and effective bus gain', async () => {
+  const { clampAudioMix, computeEffectiveBusGain, DEFAULT_AUDIO_MIX } = await import('./fpsRules');
+
+  const defaults = clampAudioMix(undefined);
+  assert.deepEqual(defaults, DEFAULT_AUDIO_MIX);
+
+  const clamped = clampAudioMix({
+    sfxVolume: 1.8,
+    musicVolume: -0.4,
+    muted: false,
+  });
+  assert.equal(clamped.sfxVolume, 1);
+  assert.equal(clamped.musicVolume, 0);
+  assert.equal(clamped.muted, false);
+
+  const independent = clampAudioMix({ sfxVolume: 0.25, musicVolume: 0.9, muted: false });
+  const sfxGain = computeEffectiveBusGain(independent.sfxVolume, independent.muted);
+  const musicGain = computeEffectiveBusGain(independent.musicVolume, independent.muted);
+  assert.ok(sfxGain > 0 && sfxGain < 0.25);
+  assert.ok(musicGain > sfxGain && musicGain < 0.95);
+
+  // Muting zeroes both buses independently of saved slider levels
+  assert.equal(computeEffectiveBusGain(independent.sfxVolume, true), 0);
+  assert.equal(computeEffectiveBusGain(independent.musicVolume, true), 0);
+});
+
+test('wave difficulty scaler increases zombie movement speed and melee damage across waves', async () => {
+  const { computeWaveDifficulty, ZOMBIE_SPECS } = await import('./fpsRules');
+
+  // Invalid / low wave numbers normalize cleanly to Wave 1 baseline
+  const w0 = computeWaveDifficulty(0);
+  const w1 = computeWaveDifficulty(1);
+  assert.equal(w0.wave, 1);
+  assert.equal(w1.speedMultiplier, 1);
+  assert.equal(w1.damageMultiplier, 1);
+  assert.equal(w1.hpMultiplier, 1);
+  assert.equal(w1.threatLevel, 'Standard');
+
+  const w3 = computeWaveDifficulty(3);
+  const w5 = computeWaveDifficulty(5);
+  const w9 = computeWaveDifficulty(9);
+  const w50 = computeWaveDifficulty(50);
+
+  // Monotonic progression of speed & damage multipliers
+  assert.ok(w3.speedMultiplier > w1.speedMultiplier);
+  assert.ok(w5.speedMultiplier > w3.speedMultiplier);
+  assert.ok(w9.speedMultiplier > w5.speedMultiplier);
+  assert.ok(w3.damageMultiplier > w1.damageMultiplier);
+  assert.ok(w5.damageMultiplier > w3.damageMultiplier);
+  assert.ok(w9.damageMultiplier > w5.damageMultiplier);
+
+  // Threat levels escalate cleanly and extreme waves respect upper caps
+  assert.equal(w3.threatLevel, 'Elevated');
+  assert.equal(w5.threatLevel, 'Severe');
+  assert.equal(w9.threatLevel, 'Extreme');
+  assert.equal(w50.threatLevel, 'Nightmare');
+  assert.equal(w50.speedMultiplier, 1.65);
+  assert.equal(w50.damageMultiplier, 2.5);
+
+  // Verify every archetype gets exact baseline on Wave 1 and strictly higher speed & damage on Wave 5
+  for (const archetype of ['walker', 'runner', 'brute', 'monster'] as const) {
+    const z1 = createZombieLogic(`z1_${archetype}`, archetype, -14, 10, 1);
+    const z5 = createZombieLogic(`z5_${archetype}`, archetype, -14, 10, 5);
+    assert.equal(z1.speed, ZOMBIE_SPECS[archetype].speed);
+    assert.equal(z1.attackDamage, ZOMBIE_SPECS[archetype].attackDamage);
+    assert.ok(z5.speed > z1.speed, `${archetype} Wave 5 speed should exceed Wave 1`);
+    assert.ok(z5.attackDamage > z1.attackDamage, `${archetype} Wave 5 damage should exceed Wave 1`);
+    assert.ok(z5.attackCooldown < z1.attackCooldown, `${archetype} Wave 5 attack cadence should tighten`);
+  }
+
+  // Verify real AI simulation covers more ground and deals more melee damage on Wave 6 vs Wave 1
+  const walkerW1 = createZombieLogic('sim1', 'walker', -12, 10, 1);
+  const walkerW6 = createZombieLogic('sim6', 'walker', -12, 10, 6);
+  for (let i = 0; i < 20; i++) {
+    stepZombieAi(walkerW1, 0, 10, [], [walkerW1], 0.05);
+    stepZombieAi(walkerW6, 0, 10, [], [walkerW6], 0.05);
+  }
+  assert.ok(walkerW6.x > walkerW1.x + 0.8, 'Wave 6 zombie should close distance faster than Wave 1 zombie');
+
+  walkerW1.x = -1.0;
+  walkerW1.z = 10;
+  walkerW1.attackTimer = 0;
+  walkerW1.flinchTimer = 0;
+  walkerW6.x = -1.0;
+  walkerW6.z = 10;
+  walkerW6.attackTimer = 0;
+  walkerW6.flinchTimer = 0;
+
+  const hitW1 = stepZombieAi(walkerW1, 0, 10, [], [walkerW1], 0.05);
+  const hitW6 = stepZombieAi(walkerW6, 0, 10, [], [walkerW6], 0.05);
+  assert.equal(hitW1.attackedPlayer, true);
+  assert.equal(hitW6.attackedPlayer, true);
+  assert.ok(hitW6.damage > hitW1.damage, `Expected Wave 6 damage (${hitW6.damage}) > Wave 1 damage (${hitW1.damage})`);
+});
+
+test('tactical minimap projection maps heading-up coordinates, clamps distant hostiles, and filters dead zombies', async () => {
+  const { projectToMinimap, buildMinimapState } = await import('./fpsRules');
+
+  // Facing -Z (yaw = 0): zombie 14m ahead (-Z) is at (0, -0.5); zombie 14m right (+X) is at (+0.5, 0)
+  const ahead = projectToMinimap(0, 0, 0, 0, -14, 28);
+  assert.ok(Math.abs(ahead.x) < 0.001);
+  assert.ok(Math.abs(ahead.y - -0.5) < 0.001);
+  assert.equal(ahead.clamped, false);
+
+  const right = projectToMinimap(0, 0, 0, 14, 0, 28);
+  assert.ok(Math.abs(right.x - 0.5) < 0.001);
+  assert.ok(Math.abs(right.y) < 0.001);
+
+  const behind = projectToMinimap(0, 0, 0, 0, 14, 28);
+  assert.ok(Math.abs(behind.x) < 0.001);
+  assert.ok(Math.abs(behind.y - 0.5) < 0.001);
+
+  // Facing -X (yaw = PI/2, initial spawn orientation): zombie at (-14, 10) when player at (0, 10) is straight ahead!
+  const aheadWest = projectToMinimap(0, 10, Math.PI / 2, -14, 10, 28);
+  assert.ok(Math.abs(aheadWest.x) < 0.001);
+  assert.ok(Math.abs(aheadWest.y - -0.5) < 0.001);
+
+  // Distant zombie beyond radarRange clamps cleanly onto unit circle perimeter
+  const far = projectToMinimap(0, 0, 0, 40, -30, 28);
+  assert.equal(far.clamped, true);
+  assert.ok(Math.abs(Math.hypot(far.x, far.y) - 1) < 0.01);
+
+  // buildMinimapState filters out dead zombies and retains active zombies & supply drops
+  const state = buildMinimapState(
+    { x: 0, z: 10, yaw: Math.PI / 2 },
+    [
+      { id: 'z1', archetype: 'walker', x: -10, z: 10, dead: false },
+      { id: 'z2', archetype: 'brute', x: -5, z: 14, dead: true },
+      { id: 'z3', archetype: 'runner', x: -18, z: 6, dead: false },
+    ],
+    [{ id: 1, type: 'hp', x: -6, z: 10 }],
+    28,
+  );
+  assert.equal(state.zombies.length, 2);
+  assert.equal(state.zombies[0].id, 'z1');
+  assert.equal(state.zombies[1].archetype, 'runner');
+  assert.equal(state.pickups.length, 1);
+  assert.equal(state.pickups[0].type, 'hp');
+});
+
+test('Monster_001 archetype spawns from Wave 1 onward and projects cleanly on tactical minimap', async () => {
+  const { pickZombieArchetypeForWave, getWaveZombieCount, buildMinimapState } = await import('./fpsRules');
+
+  // Wave 1 spawns at least one Monster_001 right in lane 1
+  const w1Types = Array.from({ length: getWaveZombieCount(1) }, (_, i) => pickZombieArchetypeForWave(1, i));
+  assert.equal(w1Types[1], 'monster');
+  assert.ok(w1Types.filter((t) => t === 'monster').length >= 1);
+
+  // Wave 3 spawns multiple Monster_001 elites alongside walkers, runners, and brutes
+  const w3Types = Array.from({ length: getWaveZombieCount(3) }, (_, i) => pickZombieArchetypeForWave(3, i));
+  assert.ok(w3Types.filter((t) => t === 'monster').length >= 2);
+  assert.ok(w3Types.includes('brute'));
+  assert.ok(w3Types.includes('runner'));
+
+  const minimap = buildMinimapState(
+    { x: 0, z: 31, yaw: 0 },
+    [{ id: 'm1', archetype: 'monster', x: 0, z: 12.5, dead: false }],
+    [],
+    28,
+  );
+  assert.equal(minimap.zombies.length, 1);
+  assert.equal(minimap.zombies[0].archetype, 'monster');
+  assert.ok(minimap.zombies[0].y < -0.5, 'Monster straight ahead should project in upper half of radar');
+});
+
+test('FPS TDM map player spawn, zombie lanes, and barrels sit inside perimeter and clear of obstacles', async () => {
+  const { ARENA_HALF_X, ARENA_HALF_Z, PLAYER_RADIUS } = await import('./fpsRules');
+  const { TDM_MAP_OBSTACLES, TDM_ZOMBIE_SPAWN_LANES, INITIAL_BARREL_SPAWNS } = await import('./worldBuilder');
+
+  const isClear = (x: number, z: number, radius: number): boolean => {
+    if (Math.abs(x) > ARENA_HALF_X - radius || Math.abs(z) > ARENA_HALF_Z - radius) return false;
+    for (const box of TDM_MAP_OBSTACLES) {
+      const cx = Math.max(box.minX, Math.min(x, box.maxX));
+      const cz = Math.max(box.minZ, Math.min(z, box.maxZ));
+      if (Math.hypot(x - cx, z - cz) < radius) return false;
+    }
+    return true;
+  };
+
+  const p = createInitialPlayer();
+  assert.equal(isClear(p.x, p.z, PLAYER_RADIUS), true, 'Player spawn must be inside TDM map and obstacle-free');
+
+  for (const [sx, sz] of TDM_ZOMBIE_SPAWN_LANES) {
+    assert.equal(isClear(sx, sz, 0.7), true, `Zombie lane (${sx}, ${sz}) must be inside TDM map and obstacle-free`);
+  }
+
+  for (const b of INITIAL_BARREL_SPAWNS) {
+    assert.equal(isClear(b.x, b.z, 0.55), true, `Barrel ${b.id} (${b.x}, ${b.z}) must be inside TDM map and obstacle-free`);
+  }
+});
+
+test('tactical compass maps player yaw to clockwise 0-360 bearing and generates centered cardinal ticks', async () => {
+  const { computeCompassHeadingDeg, getCompassWindowTicks } = await import('./fpsRules');
+
+  // yaw = 0 faces North (-Z) => 0 deg; turning right (-PI/2) faces East => 90 deg; turning left (+PI/2) faces West => 270 deg
+  assert.equal(Math.round(computeCompassHeadingDeg(0)), 0);
+  assert.equal(Math.round(computeCompassHeadingDeg(-Math.PI / 2)), 90);
+  assert.equal(Math.round(computeCompassHeadingDeg(Math.PI)), 180);
+  assert.equal(Math.round(computeCompassHeadingDeg(Math.PI / 2)), 270);
+
+  // Facing North (0 deg) should include N at center (0), NE (+45), and NW (-45) cleanly across 360 wraparound
+  const ticksNorth = getCompassWindowTicks(0, 75);
+  const centerN = ticksNorth.find((t) => t.label === 'N');
+  const nw = ticksNorth.find((t) => t.label === 'NW');
+  const ne = ticksNorth.find((t) => t.label === 'NE');
+  assert.ok(centerN && centerN.offsetDeg === 0);
+  assert.ok(nw && nw.offsetDeg === -45);
+  assert.ok(ne && ne.offsetDeg === 45);
+});
+
+test('always-on FPS booster lowers pixelRatio under load and restores smoothly when fast', async () => {
+  const { createFpsBoosterState, stepFpsBooster } = await import('./fpsRules');
+
+  const booster = createFpsBoosterState(2.5, false);
+  assert.equal(booster.alwaysOn, true);
+  assert.equal(booster.pixelRatio, 1.5, 'Peak DPR capped at 1.5 for mobile fill-rate safety');
+
+  let lowered = false;
+  for (let i = 0; i < 60; i++) {
+    const r = stepFpsBooster(booster, 34, false);
+    if (r.pixelRatioChanged) lowered = true;
+  }
+  assert.equal(lowered, true, 'FPS booster should step down pixelRatio during heavy frames');
+  assert.ok(booster.pixelRatio < 1.5);
+  assert.ok(booster.particleScale < 1.0);
+
+  const lowPr = booster.pixelRatio;
+  for (let i = 0; i < 240; i++) {
+    stepFpsBooster(booster, 11, false);
+  }
+  assert.ok(booster.pixelRatio > lowPr, 'FPS booster should recover sharpness when frame times drop');
+});
+
+test('frag grenade follows ballistic arc, bounces off floor/obstacles, detonates on fuse, and computes splash damage', async () => {
+  const {
+    createThrownGrenade,
+    stepGrenadePhysics,
+    computeGrenadeSplashDamage,
+    GRENADE_BLAST_RADIUS,
+    GRENADE_MAX_DAMAGE,
+  } = await import('./fpsRules');
+
+  const g = createThrownGrenade('g1', 'local', 0, 1.6, 20, 0, 0.15);
+  assert.ok(g.vz < -10, 'Throwing facing North (-Z) launches grenade downrange');
+
+  let bounced = false;
+  let exploded = false;
+  for (let i = 0; i < 120; i++) {
+    const step = stepGrenadePhysics(g, [], 0.03);
+    if (step.bounced) bounced = true;
+    if (step.explodedNow) {
+      exploded = true;
+      break;
+    }
+  }
+  assert.equal(bounced, true, 'Grenade should bounce on floor');
+  assert.equal(exploded, true, 'Grenade should detonate when fuse reaches 0');
+  assert.ok(g.z < 10, 'Grenade traveled forward before exploding');
+
+  assert.equal(computeGrenadeSplashDamage(0), GRENADE_MAX_DAMAGE);
+  assert.ok(computeGrenadeSplashDamage(4) > 50);
+  assert.equal(computeGrenadeSplashDamage(GRENADE_BLAST_RADIUS + 0.1), 0);
+});
+
+test('BGMI medkit heal channel requires injury, ticks smoothly to completion, and supports cancellation', async () => {
+  const {
+    createInitialMedkitState,
+    startMedkitHeal,
+    stepMedkitHeal,
+    cancelMedkitHeal,
+    MEDKIT_HEAL_AMOUNT,
+  } = await import('./fpsRules');
+
+  const mk = createInitialMedkitState(2);
+  assert.equal(startMedkitHeal(mk, 100, 100), false);
+  assert.equal(startMedkitHeal(mk, 35, 100), true);
+  assert.equal(mk.active, true);
+
+  stepMedkitHeal(mk, 35, 0.15, 100);
+  cancelMedkitHeal(mk);
+  assert.equal(mk.active, false);
+  assert.equal(mk.count, 2);
+
+  assert.equal(startMedkitHeal(mk, 35, 100), true);
+  let finalHp = 35;
+  let completed = false;
+  for (let i = 0; i < 40; i++) {
+    const res = stepMedkitHeal(mk, finalHp, 0.1, 100);
+    if (res.completed) {
+      completed = true;
+      finalHp = res.nextHp;
+      assert.equal(res.healed, MEDKIT_HEAL_AMOUNT);
+      break;
+    }
+  }
+  assert.equal(completed, true);
+  assert.equal(finalHp, 95);
+  assert.equal(mk.count, 1);
+});
+
+test('multiplayer name/room sanitization and remote player minimap projection work cleanly', async () => {
+  const { sanitizePlayerName, sanitizeRoomCode, buildMinimapState } = await import('./fpsRules');
+
+  assert.equal(sanitizePlayerName('  Om<script>Brahman  '), 'OmscriptBrahman');
+  assert.equal(sanitizePlayerName('   '), 'Operative');
+  assert.equal(sanitizeRoomCode('delhi-99!@#'), 'DELHI-99');
+  assert.equal(sanitizeRoomCode('a'), 'GLOBAL-TDM');
+
+  const mm = buildMinimapState(
+    { x: 0, z: 31, yaw: 0 },
+    [],
+    [],
+    28,
+    [
+      { id: 'p_mumbai', team: 'blue', x: 0, z: 15, alive: true },
+      { id: 'p_dead', team: 'blue', x: 5, z: 20, alive: false },
+    ],
+  );
+  assert.equal(mm.remotePlayers.length, 1);
+  assert.equal(mm.remotePlayers[0].id, 'p_mumbai');
+  assert.ok(mm.remotePlayers[0].y < -0.5);
+});
+
+test('BGMI career rank tiers, outfits, and match progress recording scale accurately', async () => {
+  const {
+    DEFAULT_CAREER_PROFILE,
+    clampCareerProfile,
+    computeRankTier,
+    getOutfitPreset,
+    recordCareerMatchDelta,
+  } = await import('./fpsRules');
+
+  const base = clampCareerProfile(DEFAULT_CAREER_PROFILE);
+  const r0 = computeRankTier(base);
+  assert.equal(r0.tierName, 'Bronze');
+  assert.equal(r0.level, 1);
+  assert.equal(r0.xp, 0);
+
+  const afterMatch = recordCareerMatchDelta(base, {
+    killsAdded: 40,
+    headshotsAdded: 15,
+    waveReached: 6,
+    matchStarted: true,
+  });
+  const r1 = computeRankTier(afterMatch);
+  assert.equal(afterMatch.totalKills, 40);
+  assert.equal(afterMatch.bestWave, 6);
+  assert.equal(afterMatch.matchesPlayed, 1);
+  assert.equal(r1.tierName, 'Platinum');
+  assert.ok(r1.level > 5);
+
+  const conqueror = recordCareerMatchDelta(afterMatch, {
+    killsAdded: 450,
+    headshotsAdded: 120,
+    waveReached: 15,
+    matchStarted: true,
+  });
+  assert.equal(computeRankTier(conqueror).tierName, 'Conqueror');
+
+  assert.equal(getOutfitPreset('crimson_guard').name, 'Crimson Spec-Ops');
+  assert.equal(getOutfitPreset('unknown_id').id, 'urban_ops');
+
+  const { LOBBY_CHARACTERS, getLobbyCharacterPreset } = await import('./fpsRules');
+  assert.equal(LOBBY_CHARACTERS.length, 2);
+  assert.equal(getLobbyCharacterPreset('soldier_glb').format, 'glb');
+  assert.equal(getLobbyCharacterPreset('diesel_fbx').format, 'fbx');
+  assert.equal(getLobbyCharacterPreset('invalid_char').id, 'soldier_glb');
+  assert.equal(clampCareerProfile({ characterId: 'diesel_fbx' }).characterId, 'diesel_fbx');
+  assert.equal(clampCareerProfile({ characterId: 'bad' as unknown as 'soldier_glb' }).characterId, 'soldier_glb');
+});
+
+test('auto-reload trigger, boosted movement speeds, and camera sensitivity scaling', async () => {
+  const {
+    WALK_SPEED,
+    SPRINT_SPEED,
+    CROUCH_SPEED,
+    DEFAULT_TOUCH_SENSITIVITY,
+    DEFAULT_MOUSE_SENSITIVITY,
+    computeMouseSensitivity,
+    shouldAutoReload,
+  } = await import('./fpsRules');
+
+  // Upgraded movement speeds
+  assert.ok(WALK_SPEED >= 9.5, 'Walk speed should be boosted for agile BGMI feel');
+  assert.ok(SPRINT_SPEED >= 14.0, 'Sprint speed should be boosted');
+  assert.ok(CROUCH_SPEED >= 5.2, 'Crouch speed should be boosted');
+
+  // Upgraded camera look sensitivity + mouse scaling
+  assert.ok(DEFAULT_TOUCH_SENSITIVITY >= 0.006);
+  assert.ok(DEFAULT_MOUSE_SENSITIVITY >= 0.003);
+  assert.equal(computeMouseSensitivity(DEFAULT_TOUCH_SENSITIVITY), DEFAULT_MOUSE_SENSITIVITY);
+  assert.ok(computeMouseSensitivity(0.01) > DEFAULT_MOUSE_SENSITIVITY);
+
+  // Auto-reload triggers strictly when magazine is 0, reserve ammo > 0, and not busy
+  const arsenal = createInitialArsenal();
+  const glock = arsenal.glock_17;
+  const cfg = getWeaponConfig('glock_17');
+  assert.equal(shouldAutoReload(glock), false);
+
+  for (let i = 0; i < cfg.maxBullets; i++) {
+    assert.equal(attemptFire(glock, cfg), 'fired');
+    tickWeaponTimers(glock, cfg.shotCooldown + 0.01);
+  }
+  assert.equal(glock.bullets, 0);
+  assert.equal(shouldAutoReload(glock), true);
+
+  // Once reload starts, shouldAutoReload returns false until complete
+  assert.equal(attemptReload(glock, cfg), true);
+  assert.equal(shouldAutoReload(glock), false);
+
+  // When both mag and reserve are 0, shouldAutoReload stays false
+  glock.reloadTimer = 0;
+  glock.bullets = 0;
+  glock.ammo = 0;
+  assert.equal(shouldAutoReload(glock), false);
+});
+
+
+
+
+
+
+
+

@@ -1,0 +1,141 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-Deny everything not explicitly permitted
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Validation Blueprint (Anti-Update-Gap) synchronized verbatim with firebase-blueprint.json
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'callsign',
+          'nameConfirmed',
+          'totalKills',
+          'totalHeadshots',
+          'bestWave',
+          'matchesPlayed',
+          'characterId',
+          'outfitId',
+          'primaryWeapon',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'callsign',
+          'nameConfirmed',
+          'totalKills',
+          'totalHeadshots',
+          'bestWave',
+          'matchesPlayed',
+          'characterId',
+          'outfitId',
+          'primaryWeapon',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.callsign is string
+        && data.callsign.size() >= 2
+        && data.callsign.size() <= 16
+        && data.callsign.matches('^[a-zA-Z0-9 _.-]+$')
+        && data.nameConfirmed is bool
+        && data.totalKills is int
+        && data.totalKills >= 0
+        && data.totalKills <= 1000000
+        && data.totalHeadshots is int
+        && data.totalHeadshots >= 0
+        && data.totalHeadshots <= 1000000
+        && data.bestWave is int
+        && data.bestWave >= 1
+        && data.bestWave <= 1000
+        && data.matchesPlayed is int
+        && data.matchesPlayed >= 0
+        && data.matchesPlayed <= 100000
+        && data.characterId is string
+        && data.characterId in ['soldier_glb', 'diesel_fbx']
+        && data.outfitId is string
+        && data.outfitId in ['urban_ops', 'desert_storm', 'crimson_guard', 'cobalt_strike']
+        && data.primaryWeapon is string
+        && data.primaryWeapon in ['mk_23', 'glock_17', 'kriss']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      // Strictly owner-only single-document reads; collection list scraping forbidden
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      // Create: verified owner + strict blueprint + server timestamps
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().ownerId == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Update: verified owner + validation helper first + immutable owner/createdAt + action-based key allowlists
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Callsign, Character, Outfit, or Primary Weapon Loadout update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'callsign',
+            'nameConfirmed',
+            'characterId',
+            'outfitId',
+            'primaryWeapon',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Career Match Stats Sync
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'totalKills',
+            'totalHeadshots',
+            'bestWave',
+            'matchesPlayed',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+    }
+  }
+}

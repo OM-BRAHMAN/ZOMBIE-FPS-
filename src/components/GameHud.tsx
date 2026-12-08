@@ -1,0 +1,1063 @@
+import React, { useRef } from 'react';
+import {
+  computeCompassHeadingDeg,
+  createMultiTouchState,
+  getCompassWindowTicks,
+  shouldAcceptInstantTap,
+  WEAPON_CONFIGS,
+  type HudLayoutSettings,
+  type HudOffset,
+  type WeaponId,
+} from '../game/fpsRules';
+import type { HudSnapshot } from '../game/fpsEngine';
+import { TacticalMinimap } from './TacticalMinimap';
+
+interface GameHudProps {
+  hud: HudSnapshot;
+  touchEnabled: boolean;
+  muted: boolean;
+  hudLayout: HudLayoutSettings;
+  editingHud: boolean;
+  onToggleTouch: () => void;
+  onToggleMute: () => void;
+  onToggleHudEdit: () => void;
+  onRestoreHudVisibility: () => void;
+  onPause: () => void;
+  onSelectWeapon: (id: WeaponId) => void;
+  onThrowGrenade: () => void;
+  onUseMedkit: () => void;
+  onDragOffset: (slot: 'weapons' | 'vitals', next: HudOffset) => void;
+}
+
+/**
+ * Crisp custom white vector silhouettes for the BGMI-style bottom weapon deck.
+ */
+const WeaponSilhouette: React.FC<{ weaponId: WeaponId; active: boolean }> = ({
+  weaponId,
+  active,
+}) => {
+  const opacity = active ? 0.98 : 0.62;
+  if (weaponId === 'kriss') {
+    // Kriss Vector SMG with signature angled Super-V magwell & reflex optic
+    return (
+      <svg
+        viewBox="0 0 112 36"
+        className="w-[64px] lg:w-[88px] h-[20px] lg:h-[26px]"
+        fill="currentColor"
+        style={{ opacity }}
+        aria-hidden="true"
+      >
+        <rect x="44" y="4" width="14" height="5" rx="1" />
+        <path d="M12 10h68l4 3h16v5H84l-3 3H58l-4 11h-8l2-11H38l-5 12h-9l4-13H12V10z" />
+        <rect x="6" y="11" width="7" height="7" rx="1" />
+      </svg>
+    );
+  }
+  if (weaponId === 'mk_23') {
+    // MK 23 heavy suppressed pistol
+    return (
+      <svg
+        viewBox="0 0 112 36"
+        className="w-[62px] lg:w-[84px] h-[20px] lg:h-[26px]"
+        fill="currentColor"
+        style={{ opacity }}
+        aria-hidden="true"
+      >
+        <rect x="66" y="10" width="32" height="6" rx="1.2" />
+        <path d="M22 9h44v10H45l-6 14H28l4-14H22V9z" />
+        <path d="M44 19h8v5h-6l-2-5z" opacity="0.65" />
+      </svg>
+    );
+  }
+  // Glock 17 compact tactical sidearm
+  return (
+    <svg
+      viewBox="0 0 112 36"
+      className="w-[56px] lg:w-[76px] h-[20px] lg:h-[26px]"
+      fill="currentColor"
+      style={{ opacity }}
+      aria-hidden="true"
+    >
+      <path d="M26 9h50v9H52l-6 15H34l4-15H26V9z" />
+      <path d="M51 18h8v5h-6l-2-5z" opacity="0.65" />
+    </svg>
+  );
+};
+
+export const GameHud: React.FC<GameHudProps> = ({
+  hud,
+  touchEnabled,
+  muted,
+  hudLayout,
+  editingHud,
+  onToggleTouch,
+  onToggleMute,
+  onToggleHudEdit,
+  onRestoreHudVisibility,
+  onPause,
+  onSelectWeapon,
+  onThrowGrenade,
+  onUseMedkit,
+  onDragOffset,
+}) => {
+  const dragRef = useRef<{
+    slot: 'weapons' | 'vitals';
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+  const hudTapRef = useRef(createMultiTouchState());
+
+  if (hud.phase !== 'playing') return null;
+
+  const fireHudTap = (
+    key: string,
+    fn: () => void,
+    e: React.SyntheticEvent<HTMLButtonElement>,
+    isPointerDown: boolean,
+  ) => {
+    e.stopPropagation();
+    if (isPointerDown) e.preventDefault();
+    e.currentTarget.blur();
+    if (!shouldAcceptInstantTap(hudTapRef.current, key, performance.now(), 75)) return;
+    fn();
+  };
+
+  const startDrag = (
+    slot: 'weapons' | 'vitals',
+    e: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    if (!editingHud) return;
+    e.stopPropagation();
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events
+    }
+    const base = hudLayout.offsets[slot];
+    dragRef.current = {
+      slot,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: base.x,
+      originY: base.y,
+    };
+  };
+
+  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    onDragOffset(d.slot, {
+      x: Math.round(d.originX + (e.clientX - d.startX)),
+      y: Math.round(d.originY + (e.clientY - d.startY)),
+    });
+  };
+
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) {
+      dragRef.current = null;
+    }
+  };
+
+  const ammoColor =
+    hud.ammoTier === 'critical'
+      ? '#ff3b30'
+      : hud.ammoTier === 'warning'
+        ? '#facc15'
+        : '#ffffff';
+
+  const hpRatio = Math.max(0, Math.min(1, hud.playerHp / Math.max(1, hud.playerMaxHp)));
+  const hpFillColor = hpRatio > 0.55 ? '#f8fafc' : hpRatio > 0.28 ? '#facc15' : '#ef4444';
+  const lowHpPulse = hpRatio <= 0.3 ? (0.3 - hpRatio) * 1.4 : 0;
+  const vignetteStrength = Math.min(0.82, hud.damageFlash * 0.65 + lowHpPulse);
+
+  const spreadPx = hud.isAds ? 4 : hud.isSprinting ? 14 : 9;
+  const isHeadshotFlash = hud.headshotMarkerTimer > 0;
+  const isOutOfAmmo = hud.bullets === 0 && hud.ammo === 0;
+
+  // Live BGMI-style top-center compass strip heading
+  const headingDeg = computeCompassHeadingDeg(hud.minimap.playerYaw);
+  const compassTicks = getCompassWindowTicks(headingDeg, 75);
+  const fireModeLabel = hud.isReloading
+    ? `RELOADING ${Math.round(hud.reloadProgress * 100)}%`
+    : isOutOfAmmo
+      ? 'EMPTY'
+      : hud.weaponId === 'kriss'
+        ? 'AUTO'
+        : 'SINGLE';
+
+  return (
+    <div className="fixed inset-0 z-30 pointer-events-none select-none">
+      {/* Realistic Damage & Low-HP Crimson Vignette */}
+      {vignetteStrength > 0.02 && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 pointer-events-none transition-opacity duration-75"
+          style={{
+            opacity: vignetteStrength,
+            background:
+              'radial-gradient(circle at center, rgba(185, 28, 28, 0) 48%, rgba(153, 27, 27, 0.72) 100%)',
+          }}
+        />
+      )}
+
+      {/* Center Crosshair (exact viewport center, responds to ADS, sprint, body hit & headshot) */}
+      <div
+        className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+        aria-hidden="true"
+      >
+        <div className="relative w-14 h-14 flex items-center justify-center">
+          <span
+            className="w-1 h-1 rounded-full"
+            style={{
+              backgroundColor: isHeadshotFlash ? '#ef4444' : hud.isAds ? '#facc15' : '#ffffff',
+              boxShadow: '0 0 2px #000',
+            }}
+          />
+          <span
+            className="absolute w-[2px] h-[7px] bg-white"
+            style={{ transform: `translateY(${-spreadPx - 4}px)`, boxShadow: '0 0 2px #000' }}
+          />
+          <span
+            className="absolute w-[2px] h-[7px] bg-white"
+            style={{ transform: `translateY(${spreadPx + 4}px)`, boxShadow: '0 0 2px #000' }}
+          />
+          <span
+            className="absolute h-[2px] w-[7px] bg-white"
+            style={{ transform: `translateX(${-spreadPx - 4}px)`, boxShadow: '0 0 2px #000' }}
+          />
+          <span
+            className="absolute h-[2px] w-[7px] bg-white"
+            style={{ transform: `translateX(${spreadPx + 4}px)`, boxShadow: '0 0 2px #000' }}
+          />
+
+          {(hud.hitMarkerTimer > 0 || isHeadshotFlash) && (
+            <svg
+              viewBox="0 0 32 32"
+              className="absolute w-8 h-8"
+              style={{ color: isHeadshotFlash ? '#ef4444' : '#facc15' }}
+            >
+              <path
+                d="M6 6l6 6M26 6l-6 6M6 26l6-6M26 26l-6-6"
+                stroke="currentColor"
+                strokeWidth={isHeadshotFlash ? '2.8' : '2.3'}
+                strokeLinecap="round"
+              />
+            </svg>
+          )}
+        </div>
+
+        {isHeadshotFlash && (
+          <div className="absolute top-12 left-1/2 -translate-x-1/2 font-display text-[11px] font-bold tracking-widest uppercase text-red-400 hud-text-shadow whitespace-nowrap">
+            HEADSHOT
+          </div>
+        )}
+      </div>
+
+      {/* Hidden HUD minimal restore button */}
+      {!hudLayout.visible && !editingHud && (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="Show HUD"
+          data-testid="btn-restore-hud"
+          onClick={onRestoreHudVisibility}
+          className="fixed top-3 right-3 pointer-events-auto h-9 px-3.5 rounded-full border text-xs font-display font-bold uppercase tracking-wider text-white"
+          style={{
+            backgroundColor: 'rgba(14, 18, 24, 0.72)',
+            borderColor: 'rgba(255,255,255,0.3)',
+          }}
+        >
+          Show HUD
+        </button>
+      )}
+
+      {hudLayout.visible && (
+        <div style={{ opacity: hudLayout.opacity }}>
+          {/* TOP-LEFT CORNER: BGMI-Style Alive / Kills Counter + Wave Difficulty Readout */}
+          <div
+            data-testid="hud-vitals-cluster"
+            onPointerDown={(e) => startDrag('vitals', e)}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            className={`fixed top-2.5 left-2.5 sm:top-3.5 sm:left-4 flex flex-col gap-1.5 ${
+              editingHud
+                ? 'pointer-events-auto cursor-grab active:cursor-grabbing border-2 border-dashed border-amber-400 p-1.5 bg-black/50'
+                : 'pointer-events-none'
+            }`}
+            style={{
+              transform: `translate3d(${hudLayout.offsets.vitals.x}px, ${hudLayout.offsets.vitals.y}px, 0)`,
+            }}
+          >
+            {editingHud && (
+              <span className="text-[10px] font-hud-mono uppercase tracking-wider text-amber-300">
+                Drag Match Bar
+              </span>
+            )}
+
+            {/* BGMI Alive | Kills split cells (Solo) OR TDM Team Red vs Blue Scoreboard (Multiplayer) */}
+            {hud.mode === 'multiplayer' ? (
+              <div className="flex flex-col gap-1">
+                <div
+                  data-testid="hud-mp-scoreboard"
+                  className="flex items-stretch gap-1 font-hud-mono text-[11px] lg:text-xs leading-none"
+                >
+                  <div className="flex items-stretch overflow-hidden border border-red-400/50">
+                    <span
+                      className="px-1.5 py-1 text-[10px] font-bold uppercase text-red-200 flex items-center"
+                      style={{ backgroundColor: 'rgba(127, 29, 29, 0.85)' }}
+                    >
+                      RED
+                    </span>
+                    <span
+                      data-testid="hud-mp-red-score"
+                      className="px-2 py-1 font-extrabold text-white flex items-center"
+                      style={{ backgroundColor: 'rgba(220, 38, 38, 0.92)' }}
+                    >
+                      {hud.multiplayer.redScore}
+                    </span>
+                  </div>
+
+                  <div className="flex items-stretch overflow-hidden border border-sky-400/50">
+                    <span
+                      className="px-1.5 py-1 text-[10px] font-bold uppercase text-sky-200 flex items-center"
+                      style={{ backgroundColor: 'rgba(12, 74, 110, 0.85)' }}
+                    >
+                      BLU
+                    </span>
+                    <span
+                      data-testid="hud-mp-blue-score"
+                      className="px-2 py-1 font-extrabold text-white flex items-center"
+                      style={{ backgroundColor: 'rgba(37, 99, 235, 0.92)' }}
+                    >
+                      {hud.multiplayer.blueScore}
+                    </span>
+                  </div>
+
+                  <div className="flex items-stretch overflow-hidden border border-white/15">
+                    <span
+                      className="px-1.5 py-1 text-[10px] font-semibold uppercase text-stone-200 flex items-center"
+                      style={{ backgroundColor: 'rgba(16, 20, 26, 0.72)' }}
+                    >
+                      Kills
+                    </span>
+                    <span
+                      data-testid="hud-kills"
+                      className="px-2 py-1 font-bold text-stone-950 flex items-center"
+                      style={{ backgroundColor: 'rgba(241, 245, 249, 0.92)' }}
+                    >
+                      {hud.zombieKills}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 font-hud-mono text-[10px] font-bold uppercase hud-text-shadow">
+                  <span
+                    data-testid="hud-mp-online"
+                    className="px-1.5 py-0.5 border border-emerald-400/45 text-emerald-300"
+                    style={{ backgroundColor: 'rgba(10, 18, 22, 0.72)' }}
+                  >
+                    {hud.multiplayer.roomCode} · {hud.multiplayer.onlineCount} ONLINE
+                  </span>
+                  <span
+                    className="px-1.5 py-0.5 border text-white"
+                    style={{
+                      backgroundColor:
+                        hud.multiplayer.team === 'red'
+                          ? 'rgba(185, 28, 28, 0.78)'
+                          : 'rgba(29, 78, 216, 0.78)',
+                      borderColor:
+                        hud.multiplayer.team === 'red'
+                          ? 'rgba(248, 113, 113, 0.7)'
+                          : 'rgba(96, 165, 250, 0.7)',
+                    }}
+                  >
+                    TEAM {hud.multiplayer.team.toUpperCase()}
+                  </span>
+                </div>
+
+                {/* Live Multiplayer Kill Feed (up to 4 latest eliminations) */}
+                {hud.multiplayer.killFeed.length > 0 && (
+                  <div
+                    data-testid="hud-mp-killfeed"
+                    className="flex flex-col gap-0.5 mt-0.5 max-w-[260px]"
+                  >
+                    {hud.multiplayer.killFeed.slice(0, 4).map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="px-1.5 py-0.5 text-[10px] font-hud-mono leading-tight border-l-2 border-amber-400 truncate"
+                        style={{ backgroundColor: 'rgba(12, 16, 22, 0.74)' }}
+                      >
+                        <span
+                          className={
+                            entry.attackerTeam === 'red' ? 'text-red-300 font-bold' : 'text-sky-300 font-bold'
+                          }
+                        >
+                          {entry.attackerName}
+                        </span>
+                        <span className="text-amber-300 mx-1">
+                          [{entry.weapon === 'grenade' ? 'FRAG' : entry.weapon.toUpperCase()}
+                          {entry.headshot ? ' HS' : ''}]
+                        </span>
+                        <span
+                          className={
+                            entry.victimTeam === 'red' ? 'text-red-200' : 'text-sky-200'
+                          }
+                        >
+                          {entry.victimName}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div
+                  data-testid="hud-wave-stats"
+                  className="flex items-stretch gap-1.5 font-hud-mono text-[11px] sm:text-xs leading-none"
+                >
+                  <div className="flex items-stretch overflow-hidden border border-white/15">
+                    <span
+                      className="px-2 py-1 text-[10px] sm:text-[11px] font-semibold uppercase tracking-wide text-stone-200 flex items-center"
+                      style={{ backgroundColor: 'rgba(16, 20, 26, 0.72)' }}
+                    >
+                      Alive
+                    </span>
+                    <span
+                      data-testid="hud-zombies"
+                      className="px-2 py-1 font-bold text-stone-950 flex items-center"
+                      style={{ backgroundColor: 'rgba(241, 245, 249, 0.92)' }}
+                    >
+                      {hud.zombiesRemaining}
+                    </span>
+                  </div>
+
+                  <div className="flex items-stretch overflow-hidden border border-white/15">
+                    <span
+                      className="px-2 py-1 text-[10px] sm:text-[11px] font-semibold uppercase tracking-wide text-stone-200 flex items-center"
+                      style={{ backgroundColor: 'rgba(16, 20, 26, 0.72)' }}
+                    >
+                      Kills
+                    </span>
+                    <span
+                      data-testid="hud-kills"
+                      className="px-2 py-1 font-bold text-stone-950 flex items-center"
+                      style={{ backgroundColor: 'rgba(241, 245, 249, 0.92)' }}
+                    >
+                      {hud.zombieKills}
+                    </span>
+                  </div>
+
+                  <div
+                    className="px-2 py-1 border border-amber-400/40 font-display font-bold text-[10px] sm:text-xs uppercase tracking-wider text-amber-300 flex items-center"
+                    style={{ backgroundColor: 'rgba(16, 20, 26, 0.72)' }}
+                  >
+                    W{hud.wave}
+                  </div>
+                </div>
+
+                {/* Subtle BGMI-style corner crest + active Wave Difficulty Scaler */}
+                {!hudLayout.minimalMode && (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <div
+                        className="px-1.5 py-0.5 border border-white/50 font-display text-[10px] font-bold tracking-[0.16em] uppercase text-white/90 hud-text-shadow"
+                        style={{ backgroundColor: 'rgba(16, 20, 26, 0.36)' }}
+                      >
+                        DEADLY WORLD
+                      </div>
+                      {(hud.isAds || hud.isCrouching) && (
+                        <span className="font-hud-mono text-[10px] font-bold text-amber-300 hud-text-shadow uppercase">
+                          {hud.isAds ? 'SCOPE' : ''}
+                          {hud.isAds && hud.isCrouching ? ' · ' : ''}
+                          {hud.isCrouching ? 'CROUCH' : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    {hud.wave > 1 && (
+                      <div
+                        data-testid="hud-wave-scaling"
+                        className="font-hud-mono text-[10px] font-bold tracking-wider uppercase hud-text-shadow whitespace-nowrap"
+                        style={{ color: hud.wave >= 5 ? '#fca5a5' : '#fde047' }}
+                      >
+                        SPD {hud.waveSpeedMultiplier.toFixed(2)}x · DMG {hud.waveDamageMultiplier.toFixed(2)}x · {hud.waveThreatLevel}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* TOP-CENTER: BGMI Live Scrolling Directional Compass Ruler + Wave/Pickup Banners */}
+          {!editingHud && (
+            <div className="fixed top-2 lg:top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-none">
+              <div
+                data-testid="hud-compass"
+                aria-label={`Compass heading ${Math.round(headingDeg)} degrees`}
+                className="relative w-[240px] lg:w-[320px] h-[28px] lg:h-[32px] overflow-hidden"
+                style={{
+                  background:
+                    'linear-gradient(90deg, rgba(10,14,18,0) 0%, rgba(10,14,18,0.48) 18%, rgba(10,14,18,0.48) 82%, rgba(10,14,18,0) 100%)',
+                }}
+              >
+                {/* Top hairline + center bearing pointer */}
+                <div className="absolute inset-x-4 top-0 h-[1px] bg-white/25" />
+                <div
+                  className="absolute top-0 left-1/2 -translate-x-1/2 w-0 h-0"
+                  style={{
+                    borderLeft: '4px solid transparent',
+                    borderRight: '4px solid transparent',
+                    borderTop: '5px solid #facc15',
+                  }}
+                />
+
+                {/* Scrolling degree & cardinal labels */}
+                {compassTicks.map((tick) => {
+                  const pct = 50 + (tick.offsetDeg / 75) * 46;
+                  return (
+                    <div
+                      key={tick.deg}
+                      className="absolute top-1 -translate-x-1/2 flex flex-col items-center"
+                      style={{ left: `${pct}%` }}
+                    >
+                      <span
+                        className="w-[1px] bg-white/60"
+                        style={{ height: tick.isCardinal ? '5px' : '3px' }}
+                      />
+                      <span
+                        className={`font-hud-mono leading-none mt-0.5 hud-text-shadow ${
+                          tick.isCardinal
+                            ? 'text-[11px] sm:text-xs font-extrabold text-amber-300'
+                            : 'text-[9px] sm:text-[10px] font-semibold text-white/90'
+                        }`}
+                      >
+                        {tick.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Wave Start Banner (Solo Zombie Survival only) */}
+              {hud.mode === 'solo' && hud.waveBannerTimer > 0 && (
+                <div
+                  data-testid="hud-wave-banner"
+                  className="px-3.5 py-1 border text-center shadow-lg"
+                  style={{
+                    backgroundColor: 'rgba(12, 16, 22, 0.86)',
+                    borderColor:
+                      hud.wave >= 5
+                        ? 'rgba(239, 68, 68, 0.72)'
+                        : 'rgba(250, 204, 21, 0.6)',
+                  }}
+                >
+                  <div
+                    className="font-display text-xs sm:text-sm font-bold uppercase tracking-[0.18em]"
+                    style={{ color: hud.wave >= 5 ? '#fca5a5' : '#fde047' }}
+                  >
+                    Wave {hud.wave} · {hud.zombiesTotalInWave} Undead
+                  </div>
+                  <div
+                    data-testid="hud-wave-banner-scaling"
+                    className="font-hud-mono text-[10px] tracking-[0.12em] uppercase text-stone-200"
+                  >
+                    SPD {hud.waveSpeedMultiplier.toFixed(2)}x · DMG {hud.waveDamageMultiplier.toFixed(2)}x ·{' '}
+                    <span style={{ color: hud.wave >= 5 ? '#f87171' : '#facc15' }}>
+                      {hud.waveThreatLevel}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Supply Pickup Toast */}
+              {hud.pickupToast && (
+                <div
+                  data-testid="hud-pickup-toast"
+                  className="px-3 py-0.5 border font-hud-mono text-[11px] font-bold tracking-wider uppercase shadow-md"
+                  style={{
+                    backgroundColor:
+                      hud.pickupToast.type === 'hp'
+                        ? 'rgba(6, 78, 59, 0.9)'
+                        : 'rgba(120, 53, 15, 0.9)',
+                    borderColor:
+                      hud.pickupToast.type === 'hp'
+                        ? 'rgba(52, 211, 153, 0.8)'
+                        : 'rgba(250, 204, 21, 0.8)',
+                    color: hud.pickupToast.type === 'hp' ? '#a7f3d0' : '#fef08a',
+                  }}
+                >
+                  {hud.pickupToast.label}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TOP-RIGHT CORNER: BGMI Circular Utility Icons + Square Satellite Minimap */}
+          <div className="fixed top-2.5 right-2.5 lg:top-3.5 lg:right-4 flex items-start gap-2 pointer-events-none">
+            {/* Compact BGMI-style circular utility buttons (2x2 cluster on mobile landscape, row on desktop) */}
+            <div className="pointer-events-auto touch-none">
+              <div className="grid grid-cols-2 lg:flex lg:items-center gap-1.5">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="Customize HUD controls"
+                  aria-pressed={editingHud}
+                  data-testid="btn-hud-edit"
+                  onPointerDown={(e) => fireHudTap('hud_edit', onToggleHudEdit, e, true)}
+                  onClick={(e) => fireHudTap('hud_edit', onToggleHudEdit, e, false)}
+                  className="w-8 h-8 lg:w-9 lg:h-9 rounded-full border flex items-center justify-center transition-colors touch-none"
+                  style={{
+                    backgroundColor: editingHud
+                      ? '#facc15'
+                      : 'rgba(14, 18, 24, 0.56)',
+                    borderColor: editingHud
+                      ? '#fef08a'
+                      : 'rgba(255, 255, 255, 0.36)',
+                    color: editingHud ? '#0c0f14' : '#ffffff',
+                  }}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="w-4 h-4"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.1"
+                    aria-hidden="true"
+                  >
+                    <path d="M4 6h16M4 12h16M4 18h16" strokeLinecap="round" />
+                    <circle cx="9" cy="6" r="2" fill="currentColor" />
+                    <circle cx="15" cy="12" r="2" fill="currentColor" />
+                    <circle cx="11" cy="18" r="2" fill="currentColor" />
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={touchEnabled ? 'Switch to PC controls' : 'Switch to Mobile controls'}
+                  aria-pressed={touchEnabled}
+                  data-testid="btn-toggle-touch"
+                  onPointerDown={(e) => fireHudTap('toggle_touch', onToggleTouch, e, true)}
+                  onClick={(e) => fireHudTap('toggle_touch', onToggleTouch, e, false)}
+                  className="w-8 h-8 lg:w-auto lg:h-9 lg:px-2.5 rounded-full border text-[9px] lg:text-[10px] font-hud-mono font-bold uppercase tracking-wider flex items-center justify-center transition-colors touch-none whitespace-nowrap"
+                  style={{
+                    backgroundColor: touchEnabled
+                      ? '#facc15'
+                      : 'rgba(14, 18, 24, 0.56)',
+                    borderColor: touchEnabled
+                      ? '#fef08a'
+                      : 'rgba(255, 255, 255, 0.36)',
+                    color: touchEnabled ? '#0c0f14' : '#ffffff',
+                  }}
+                >
+                  {touchEnabled ? 'MOB' : 'PC'}
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                  data-testid="btn-mute"
+                  onPointerDown={(e) => fireHudTap('mute', onToggleMute, e, true)}
+                  onClick={(e) => fireHudTap('mute', onToggleMute, e, false)}
+                  className="w-8 h-8 lg:w-9 lg:h-9 rounded-full border flex items-center justify-center text-white transition-colors touch-none"
+                  style={{
+                    backgroundColor: muted ? 'rgba(185, 28, 28, 0.78)' : 'rgba(14, 18, 24, 0.56)',
+                    borderColor: muted ? 'rgba(248, 113, 113, 0.8)' : 'rgba(255, 255, 255, 0.36)',
+                  }}
+                >
+                  {muted ? (
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
+                      <path d="M11 5L6 9H2v6h4l5 4V5z" strokeLinejoin="round" />
+                      <path d="M22 9l-6 6M16 9l6 6" strokeLinecap="round" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
+                      <path d="M11 5L6 9H2v6h4l5 4V5z" strokeLinejoin="round" />
+                      <path d="M15.5 8.5a5 5 0 0 1 0 7M18.8 5.5a9 9 0 0 1 0 13" strokeLinecap="round" />
+                    </svg>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="Pause game"
+                  data-testid="btn-pause"
+                  onPointerDown={(e) => fireHudTap('pause', onPause, e, true)}
+                  onClick={(e) => fireHudTap('pause', onPause, e, false)}
+                  className="w-8 h-8 lg:w-9 lg:h-9 rounded-full border flex items-center justify-center text-white transition-colors touch-none"
+                  style={{
+                    backgroundColor: 'rgba(14, 18, 24, 0.56)',
+                    borderColor: 'rgba(255, 255, 255, 0.36)',
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            {/* BGMI Square Tactical Minimap pinned in Top-Right corner */}
+            {!editingHud && (
+              <div className="pointer-events-none">
+                <TacticalMinimap
+                  minimap={hud.minimap}
+                  wave={hud.wave}
+                  compact={touchEnabled}
+                  minimalMode={hudLayout.minimalMode}
+                  mpMode={hud.mode === 'multiplayer'}
+                  redScore={hud.multiplayer.redScore}
+                  blueScore={hud.multiplayer.blueScore}
+                  selfTeam={hud.multiplayer.team}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Multiplayer Respawn Countdown Overlay */}
+          {hud.mode === 'multiplayer' && hud.multiplayer.respawning && (
+            <div
+              data-testid="hud-mp-respawning"
+              className="fixed left-1/2 top-[38%] -translate-x-1/2 -translate-y-1/2 px-5 py-2.5 border border-red-400/75 text-center shadow-xl pointer-events-none"
+              style={{ backgroundColor: 'rgba(18, 10, 14, 0.88)' }}
+            >
+              <div className="font-display text-sm sm:text-base font-bold uppercase tracking-[0.2em] text-red-400">
+                Eliminated
+              </div>
+              <div className="font-hud-mono text-[11px] uppercase tracking-wider text-stone-200 mt-0.5">
+                Respawning at Team Base...
+              </div>
+            </div>
+          )}
+
+          {/* BOTTOM-CENTER: Iconic BGMI Horizontal Weapon Cards + Wide Slim Health Bar */}
+          <div
+            role="tablist"
+            aria-label="Weapon selection"
+            data-testid="top-corner-weapon-switcher"
+            onPointerDown={(e) => startDrag('weapons', e)}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            className={`fixed bottom-2 sm:bottom-3.5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-auto touch-none ${
+              editingHud
+                ? 'cursor-grab active:cursor-grabbing border-2 border-dashed border-amber-400 p-1.5 bg-black/55'
+                : ''
+            }`}
+            style={{
+              transform: `translate3d(${hudLayout.offsets.weapons.x}px, ${hudLayout.offsets.weapons.y}px, 0) scale(${hudLayout.controlScale})`,
+              transformOrigin: 'bottom center',
+            }}
+          >
+            {/* BGMI Medkit Healing Progress Channel Bar (only visible while applying medkit) */}
+            {hud.isHealingMedkit && (
+              <div
+                data-testid="hud-medkit-progress"
+                className="flex flex-col items-center gap-0.5 pointer-events-none"
+              >
+                <span className="font-hud-mono text-[10px] font-bold uppercase tracking-wider text-emerald-300 hud-text-shadow">
+                  USING MEDKIT · {hud.medkitTimeLeft.toFixed(1)}s
+                </span>
+                <div className="w-44 h-1.5 bg-black/75 border border-emerald-400/50 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400"
+                    style={{ width: `${Math.round(hud.medkitProgress * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Active fire mode / reload status line above weapon deck (matches BGMI "Burst" / reload strip) */}
+            <div className="flex items-center gap-2 pointer-events-none">
+              {editingHud && (
+                <span className="text-[10px] font-hud-mono uppercase tracking-wider text-amber-300">
+                  Drag Weapon Deck
+                </span>
+              )}
+              <span
+                data-testid="hud-weapon-name"
+                className="font-display text-[11px] sm:text-xs font-bold uppercase tracking-[0.14em] text-white hud-text-shadow"
+              >
+                {hud.weaponLabel}
+              </span>
+              <span className="text-white/40 text-[10px]" aria-hidden="true">
+                ·
+              </span>
+              <span
+                className="font-hud-mono text-[10px] sm:text-[11px] font-bold uppercase tracking-wider hud-text-shadow"
+                style={{
+                  color: isOutOfAmmo
+                    ? '#f87171'
+                    : hud.isReloading
+                      ? '#fde047'
+                      : '#e2e8f0',
+                }}
+              >
+                {fireModeLabel}
+              </span>
+            </div>
+
+            {hud.isReloading && (
+              <div className="w-40 h-1 bg-black/60 overflow-hidden pointer-events-none">
+                <div
+                  className="h-full bg-amber-400"
+                  style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }}
+                />
+              </div>
+            )}
+
+            {/* BGMI Row: Medkit Button (Left) + 3 Weapon Silhouette Cards (Center) + Frag Grenade Button (Right) */}
+            <div className="flex items-center gap-2">
+              {/* BGMI Circular Medkit Slot (Left of weapon deck) */}
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={`Use Medkit (${hud.medkitCount} remaining)`}
+                data-testid="btn-medkit"
+                onPointerDown={(e) => {
+                  if (editingHud) return;
+                  fireHudTap('use_medkit', onUseMedkit, e, true);
+                }}
+                onClick={(e) => {
+                  if (editingHud) return;
+                  fireHudTap('use_medkit', onUseMedkit, e, false);
+                }}
+                className="relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0"
+                style={{
+                  backgroundColor: hud.isHealingMedkit
+                    ? 'rgba(16, 185, 129, 0.42)'
+                    : 'rgba(14, 18, 24, 0.68)',
+                  borderColor: hud.isHealingMedkit
+                    ? '#34d399'
+                    : hud.medkitCount > 0 && hud.playerHp < hud.playerMaxHp
+                      ? 'rgba(52, 211, 153, 0.72)'
+                      : 'rgba(255, 255, 255, 0.28)',
+                  opacity: hud.medkitCount === 0 ? 0.5 : 1,
+                }}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  className="w-5 h-5 lg:w-6 lg:h-6"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <rect
+                    x="3.5"
+                    y="6"
+                    width="17"
+                    height="13.5"
+                    rx="2"
+                    fill="rgba(16, 185, 129, 0.25)"
+                    stroke="#6ee7b7"
+                    strokeWidth="1.7"
+                  />
+                  <path d="M9 6V4.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V6" stroke="#6ee7b7" strokeWidth="1.6" />
+                  <path d="M12 9.2v7.2M8.4 12.8h7.2" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" />
+                </svg>
+                <span
+                  data-testid="hud-medkit-count"
+                  className="absolute -bottom-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-stone-950 border border-emerald-400/75 font-hud-mono text-[9px] lg:text-[10px] font-extrabold text-emerald-300 flex items-center justify-center leading-none"
+                >
+                  {hud.medkitCount}
+                </span>
+                {!touchEnabled && (
+                  <span className="absolute -top-1 -left-0.5 px-1 bg-stone-950/90 border border-white/20 font-hud-mono text-[8px] font-bold text-stone-300 leading-tight">
+                    Q
+                  </span>
+                )}
+              </button>
+
+              {/* 3 Horizontal BGMI-style Weapon Silhouette Cards */}
+              <div className="flex items-center gap-1.5 lg:gap-2">
+                {WEAPON_CONFIGS.map((w) => {
+                  const active = hud.weaponId === w.id;
+                  const wAmmo = hud.weaponAmmoMap[w.id];
+                  const isDry = wAmmo.bullets === 0 && wAmmo.ammo === 0;
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      tabIndex={-1}
+                      data-testid={`weapon-slot-${w.id}`}
+                      onPointerDown={(e) => {
+                        if (editingHud) return;
+                        fireHudTap(`weapon_${w.id}`, () => onSelectWeapon(w.id), e, true);
+                      }}
+                      onClick={(e) => {
+                        if (editingHud) return;
+                        fireHudTap(`weapon_${w.id}`, () => onSelectWeapon(w.id), e, false);
+                      }}
+                      className="relative w-[104px] lg:w-[138px] h-[46px] lg:h-[56px] px-1.5 lg:px-2 py-1 flex flex-col justify-between transition-colors touch-none overflow-hidden"
+                      style={{
+                        background: active
+                          ? 'linear-gradient(180deg, rgba(250, 204, 21, 0.22) 0%, rgba(14, 18, 24, 0.82) 100%)'
+                          : 'rgba(14, 18, 24, 0.56)',
+                        border: active
+                          ? '1.5px solid #facc15'
+                          : '1px solid rgba(255, 255, 255, 0.2)',
+                        color: active ? '#ffffff' : isDry ? '#f87171' : '#e2e8f0',
+                      }}
+                    >
+                      {/* Top row: Slot number + compact gun name */}
+                      <div className="w-full flex items-center justify-between text-[9px] lg:text-[10px] leading-none">
+                        <span
+                          className="font-hud-mono font-bold"
+                          style={{ color: active ? '#fde047' : 'rgba(255,255,255,0.55)' }}
+                        >
+                          {w.slot}
+                        </span>
+                        <span className="font-display font-bold uppercase tracking-wider truncate max-w-[74px] lg:max-w-[100px] opacity-85">
+                          {w.label}
+                        </span>
+                      </div>
+
+                      {/* Center weapon vector silhouette */}
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none pt-1">
+                        <WeaponSilhouette weaponId={w.id} active={active} />
+                      </div>
+
+                      {/* Bottom-left live ammo count (BGMI 12 / 36 placement) */}
+                      <div className="relative z-10 w-full flex items-baseline justify-between leading-none hud-text-shadow">
+                        <div className="flex items-baseline gap-0.5 font-hud-mono">
+                          <span
+                            data-testid={active ? 'hud-bullets' : undefined}
+                            className="text-xs lg:text-sm font-extrabold"
+                            style={{ color: active ? ammoColor : isDry ? '#f87171' : '#ffffff' }}
+                          >
+                            {wAmmo.bullets}
+                          </span>
+                          <span
+                            data-testid={active ? 'hud-ammo-reserve' : undefined}
+                            className="text-[9px] lg:text-[11px] font-semibold"
+                            style={{ color: wAmmo.ammo === 0 ? '#f87171' : 'rgba(226,232,240,0.82)' }}
+                          >
+                            /{wAmmo.ammo}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* BGMI Circular Frag Grenade Slot (Right of weapon deck) */}
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={`Throw Frag Grenade (${hud.grenadeCount} remaining)`}
+                data-testid="btn-grenade"
+                onPointerDown={(e) => {
+                  if (editingHud) return;
+                  fireHudTap('throw_grenade', onThrowGrenade, e, true);
+                }}
+                onClick={(e) => {
+                  if (editingHud) return;
+                  fireHudTap('throw_grenade', onThrowGrenade, e, false);
+                }}
+                className="relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0"
+                style={{
+                  backgroundColor: 'rgba(14, 18, 24, 0.68)',
+                  borderColor:
+                    hud.grenadeCount > 0
+                      ? 'rgba(250, 204, 21, 0.72)'
+                      : 'rgba(255, 255, 255, 0.25)',
+                  opacity: hud.grenadeCount === 0 ? 0.5 : 1,
+                }}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  className="w-5 h-5 lg:w-6 lg:h-6"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="M10 4h4v2.4h-4z" fill="#fde047" />
+                  <path d="M14 5h2.5l1.5 2.5" stroke="#fde047" strokeWidth="1.6" strokeLinecap="round" />
+                  <circle cx="8.3" cy="5.2" r="1.4" stroke="#fca5a5" strokeWidth="1.3" />
+                  <ellipse
+                    cx="12"
+                    cy="14"
+                    rx="5.4"
+                    ry="6.4"
+                    fill="rgba(132, 165, 92, 0.45)"
+                    stroke="#f8fafc"
+                    strokeWidth="1.6"
+                  />
+                  <path d="M7.2 12.2h9.6M7.2 15.8h9.6M12 8v12" stroke="rgba(255,255,255,0.55)" strokeWidth="1.1" />
+                </svg>
+                <span
+                  data-testid="hud-grenade-count"
+                  className="absolute -bottom-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-stone-950 border border-amber-400/75 font-hud-mono text-[9px] lg:text-[10px] font-extrabold text-amber-300 flex items-center justify-center leading-none"
+                >
+                  {hud.grenadeCount}
+                </span>
+                {!touchEnabled && (
+                  <span className="absolute -top-1 -left-0.5 px-1 bg-stone-950/90 border border-white/20 font-hud-mono text-[8px] font-bold text-stone-300 leading-tight">
+                    G
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* BGMI-style Wide Slim Health Bar directly underneath Weapon Cards */}
+            <div className="w-[324px] lg:w-[430px] flex items-center gap-2 pointer-events-none">
+              <div
+                className="relative flex-1 h-2.5 sm:h-3 overflow-hidden border border-white/25"
+                style={{ backgroundColor: 'rgba(12, 16, 22, 0.72)' }}
+              >
+                <div
+                  className="h-full transition-all duration-150"
+                  style={{
+                    width: `${Math.round(hpRatio * 100)}%`,
+                    backgroundColor: hpFillColor,
+                  }}
+                />
+                {/* Subtle low-HP threshold notch at 75% (classic BGMI health bar styling) */}
+                <div
+                  aria-hidden="true"
+                  className="absolute top-0 bottom-0 left-[75%] w-[1.5px] bg-black/45"
+                />
+              </div>
+              <div className="flex items-center gap-1 font-hud-mono text-[11px] sm:text-xs font-bold leading-none hud-text-shadow">
+                <svg
+                  viewBox="0 0 24 24"
+                  className="w-3 h-3 shrink-0"
+                  fill={hpFillColor}
+                  aria-hidden="true"
+                >
+                  <path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7V4z" />
+                </svg>
+                <span data-testid="hud-hp" style={{ color: hpFillColor }}>
+                  {hud.playerHp}
+                </span>
+              </div>
+            </div>
+
+            {/* Subtle PC hint on desktop when unlocked */}
+            {!touchEnabled && !hudLayout.minimalMode && !editingHud && !hud.pointerLocked && (
+              <div
+                data-testid="pc-control-hint"
+                className="font-hud-mono text-[10px] text-stone-200/90 hud-text-shadow whitespace-nowrap pointer-events-none"
+              >
+                Click Arena to Lock Mouse · WASD Move · LMB Fire · RMB Scope · R Reload · G Grenade · Q Medkit · 1-3 Guns
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

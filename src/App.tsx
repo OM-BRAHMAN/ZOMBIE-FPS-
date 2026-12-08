@@ -1,0 +1,929 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { FpsEngine, type HudSnapshot } from './game/fpsEngine';
+import {
+  clampAudioMix,
+  clampCareerProfile,
+  clampHudLayout,
+  DEFAULT_AUDIO_MIX,
+  DEFAULT_CAREER_PROFILE,
+  DEFAULT_HUD_LAYOUT,
+  DEFAULT_TOUCH_SENSITIVITY,
+  detectIsTouchDevice,
+  INITIAL_GRENADES,
+  INITIAL_MEDKITS,
+  INITIAL_MINIMAP_SNAPSHOT,
+  PLAYER_MAX_HP,
+  recordCareerMatchDelta,
+  sanitizePlayerName,
+  sanitizeRoomCode,
+  shouldShowRotateOverlay,
+  type AudioMixSettings,
+  type CareerProfile,
+  type HudLayoutSettings,
+  type HudOffset,
+  type LobbyCharacterId,
+  type LobbyModeId,
+  type OutfitId,
+  type WeaponId,
+} from './game/fpsRules';
+import type { User } from 'firebase/auth';
+import {
+  createCloudPlayerProfile,
+  loadCloudPlayerProfile,
+  signInWithGoogleAccount,
+  signOutAccount,
+  subscribeAuthState,
+  updateCloudPlayerLoadout,
+  updateCloudPlayerStats,
+} from './firebase';
+import { GameHud } from './components/GameHud';
+import { MobileControlsOverlay } from './components/MobileControlsOverlay';
+import { TitleAndPauseModals } from './components/TitleAndPauseModals';
+import { RotateDeviceOverlay } from './components/RotateDeviceOverlay';
+import { HudCustomizeModal } from './components/HudCustomizeModal';
+import { LoadingScreen } from './components/LoadingScreen';
+import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
+import { BgmiLobby } from './components/BgmiLobby';
+import { LoginAndNameGate, type AuthGateStage } from './components/LoginAndNameGate';
+
+const HUD_STORAGE_KEY = 'fps_hud_layout_v1';
+const AUDIO_STORAGE_KEY = 'fps_audio_mix_v1';
+const CAREER_STORAGE_KEY = 'dw_career_profile_v1';
+const GUEST_SESSION_KEY = 'dw_guest_session_v1';
+
+const INITIAL_HUD: HudSnapshot = {
+  phase: 'title',
+  mode: 'solo',
+  weaponId: 'mk_23',
+  weaponLabel: 'MK 23',
+  weaponRole: 'Heavy Pistol',
+  bullets: 12,
+  ammo: 36,
+  maxBullets: 12,
+  ammoTier: 'normal',
+  weaponAmmoMap: {
+    mk_23: { bullets: 12, ammo: 36 },
+    glock_17: { bullets: 12, ammo: 48 },
+    kriss: { bullets: 32, ammo: 64 },
+  },
+  isReloading: false,
+  reloadProgress: 0,
+  isAds: false,
+  isCrouching: false,
+  isSprinting: false,
+  playerHp: PLAYER_MAX_HP,
+  playerMaxHp: PLAYER_MAX_HP,
+  damageFlash: 0,
+  grenadeCount: INITIAL_GRENADES,
+  medkitCount: INITIAL_MEDKITS,
+  isHealingMedkit: false,
+  medkitProgress: 0,
+  medkitTimeLeft: 0,
+  wave: 1,
+  waveBannerTimer: 0,
+  waveSpeedMultiplier: 1,
+  waveDamageMultiplier: 1,
+  waveThreatLevel: 'Standard',
+  zombiesRemaining: 6,
+  zombiesTotalInWave: 6,
+  zombieKills: 0,
+  headshots: 0,
+  barrelsRemaining: 9,
+  barrelsTotal: 9,
+  destroyedCount: 0,
+  hitMarkerTimer: 0,
+  headshotMarkerTimer: 0,
+  pickupToast: null,
+  minimap: INITIAL_MINIMAP_SNAPSHOT,
+  multiplayer: {
+    status: 'disconnected',
+    errorMessage: null,
+    roomCode: 'GLOBAL-TDM',
+    playerName: 'Operative',
+    selfId: null,
+    team: 'red',
+    redScore: 0,
+    blueScore: 0,
+    onlineCount: 0,
+    respawning: false,
+    killFeed: [],
+  },
+  pointerLocked: false,
+};
+
+function probeDeviceIsMobile(): boolean {
+  if (typeof window === 'undefined') return false;
+  return detectIsTouchDevice({
+    hasTouchPoints: (navigator.maxTouchPoints ?? 0) > 0,
+    coarsePointer: window.matchMedia?.('(pointer: coarse)').matches ?? false,
+    userAgent: navigator.userAgent ?? '',
+  });
+}
+
+function loadSavedHudLayout(): HudLayoutSettings {
+  try {
+    const raw = window.localStorage.getItem(HUD_STORAGE_KEY);
+    if (!raw) return DEFAULT_HUD_LAYOUT;
+    return clampHudLayout(JSON.parse(raw) as Partial<HudLayoutSettings>);
+  } catch {
+    return DEFAULT_HUD_LAYOUT;
+  }
+}
+
+function loadSavedAudioMix(): AudioMixSettings {
+  try {
+    const raw = window.localStorage.getItem(AUDIO_STORAGE_KEY);
+    if (!raw) return DEFAULT_AUDIO_MIX;
+    return clampAudioMix(JSON.parse(raw) as Partial<AudioMixSettings>);
+  } catch {
+    return DEFAULT_AUDIO_MIX;
+  }
+}
+
+function loadSavedCareerProfile(): CareerProfile {
+  try {
+    const raw = window.localStorage.getItem(CAREER_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_CAREER_PROFILE };
+    return clampCareerProfile(JSON.parse(raw) as Partial<CareerProfile>);
+  } catch {
+    return { ...DEFAULT_CAREER_PROFILE };
+  }
+}
+
+export function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<FpsEngine | null>(null);
+  const userOverrodeTouchRef = useRef(false);
+
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [detectedIsMobile, setDetectedIsMobile] = useState<boolean>(() => probeDeviceIsMobile());
+  // Auto-select Mobile Controls on phones/tablets and PC Controls on desktop!
+  const [touchEnabled, setTouchEnabled] = useState<boolean>(() => probeDeviceIsMobile());
+  const [isPortraitBlocked, setIsPortraitBlocked] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return shouldShowRotateOverlay({
+      width: window.innerWidth,
+      height: window.innerHeight,
+      isTouchDevice: probeDeviceIsMobile(),
+    });
+  });
+
+  const [audioMix, setAudioMix] = useState<AudioMixSettings>(() => loadSavedAudioMix());
+  const [career, setCareer] = useState<CareerProfile>(() => loadSavedCareerProfile());
+  const [selectedLobbyMode, setSelectedLobbyMode] = useState<LobbyModeId>(() => {
+    if (typeof window === 'undefined') return 'solo';
+    const params = new URLSearchParams(window.location.search);
+    return params.get('room') ? 'multiplayer' : 'solo';
+  });
+  const [activeRoomCode, setActiveRoomCode] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'GLOBAL-TDM';
+    const raw = new URLSearchParams(window.location.search).get('room');
+    return raw ? sanitizeRoomCode(raw) : 'GLOBAL-TDM';
+  });
+  const lastTrackedStatsRef = useRef<{ kills: number; headshots: number }>({
+    kills: 0,
+    headshots: 0,
+  });
+  const [touchSensitivity, setTouchSensitivity] = useState<number>(DEFAULT_TOUCH_SENSITIVITY);
+  const [hudLayout, setHudLayout] = useState<HudLayoutSettings>(() => loadSavedHudLayout());
+  const [editingHud, setEditingHud] = useState<boolean>(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [multiplayerOpen, setMultiplayerOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return Boolean(params.get('room')) && params.get('autostart') !== '1';
+  });
+  const [inviteRoomCode] = useState<string | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    const raw = new URLSearchParams(window.location.search).get('room');
+    return raw ? sanitizeRoomCode(raw) : undefined;
+  });
+  const [loadingDone, setLoadingDone] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1';
+  });
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authStage, setAuthStage] = useState<AuthGateStage>(() => {
+    if (typeof window === 'undefined') return 'ready';
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1' ? 'ready' : 'checking';
+  });
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const cloudDocExistsRef = useRef<boolean>(false);
+  const statsSyncTimerRef = useRef<number | null>(null);
+  const [, setHudTick] = useState(0);
+
+  // Subscribe to real Firebase Auth state & load Firestore player profile
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1') {
+        setAuthStage('ready');
+        return;
+      }
+    }
+    const unsub = subscribeAuthState((user) => {
+      setFirebaseUser(user);
+      setAuthError(null);
+      if (user) {
+        setAuthStage('checking');
+        void loadCloudPlayerProfile(user.uid)
+          .then((cloud) => {
+            if (cloud) {
+              cloudDocExistsRef.current = true;
+              setCareer(cloud);
+              engineRef.current?.setLobbyCharacter(cloud.characterId);
+              engineRef.current?.setLobbyOutfit(cloud.outfitId);
+              engineRef.current?.setLobbyWeapon(cloud.primaryWeapon);
+              setAuthStage(cloud.nameConfirmed ? 'ready' : 'name');
+            } else {
+              cloudDocExistsRef.current = false;
+              setAuthStage('name');
+            }
+          })
+          .catch(() => {
+            cloudDocExistsRef.current = false;
+            setAuthStage('name');
+          });
+      } else {
+        cloudDocExistsRef.current = false;
+        let guestConfirmed = false;
+        try {
+          const raw = window.localStorage.getItem(GUEST_SESSION_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw) as { active?: boolean; nameConfirmed?: boolean };
+            guestConfirmed = parsed.active === true && parsed.nameConfirmed === true;
+          }
+        } catch {
+          guestConfirmed = false;
+        }
+        setAuthStage(guestConfirmed ? 'ready' : 'login');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Persist HUD layout settings cleanly
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(HUD_STORAGE_KEY, JSON.stringify(hudLayout));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [hudLayout]);
+
+  // Persist Career Profile & sync 3D Lobby Hero appearance (plus debounced Firestore stats sync)
+  useEffect(() => {
+    engineRef.current?.setLobbyOutfit(career.outfitId);
+    try {
+      window.localStorage.setItem(CAREER_STORAGE_KEY, JSON.stringify(career));
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    if (firebaseUser && cloudDocExistsRef.current && authStage === 'ready') {
+      if (statsSyncTimerRef.current !== null) {
+        window.clearTimeout(statsSyncTimerRef.current);
+      }
+      statsSyncTimerRef.current = window.setTimeout(() => {
+        void updateCloudPlayerStats(firebaseUser.uid, {
+          totalKills: career.totalKills,
+          totalHeadshots: career.totalHeadshots,
+          bestWave: career.bestWave,
+          matchesPlayed: career.matchesPlayed,
+        }).catch(() => {});
+      }, 2200);
+    }
+    return () => {
+      if (statsSyncTimerRef.current !== null) {
+        window.clearTimeout(statsSyncTimerRef.current);
+        statsSyncTimerRef.current = null;
+      }
+    };
+  }, [career, firebaseUser, authStage]);
+
+  // Track real live kills, headshots, and waves into persistent Career Profile
+  useEffect(() => {
+    if (hud.phase !== 'playing' && hud.phase !== 'gameover') {
+      lastTrackedStatsRef.current = { kills: 0, headshots: 0 };
+      return;
+    }
+    const prev = lastTrackedStatsRef.current;
+    const killsDelta = hud.zombieKills > prev.kills ? hud.zombieKills - prev.kills : 0;
+    const hsDelta = hud.headshots > prev.headshots ? hud.headshots - prev.headshots : 0;
+    if (killsDelta > 0 || hsDelta > 0 || hud.wave > career.bestWave) {
+      lastTrackedStatsRef.current = {
+        kills: Math.max(prev.kills, hud.zombieKills),
+        headshots: Math.max(prev.headshots, hud.headshots),
+      };
+      setCareer((c) =>
+        recordCareerMatchDelta(c, {
+          killsAdded: killsDelta,
+          headshotsAdded: hsDelta,
+          waveReached: hud.mode === 'solo' ? hud.wave : 1,
+        }),
+      );
+    }
+  }, [hud.phase, hud.mode, hud.zombieKills, hud.headshots, hud.wave, career.bestWave]);
+
+  // Persist & apply independent SFX + Background Music audio mix
+  useEffect(() => {
+    engineRef.current?.setAudioMix(audioMix);
+    try {
+      window.localStorage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(audioMix));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [audioMix]);
+
+  // Monitor viewport orientation & pointer capabilities for landscape enforcement + device auto-detection
+  useEffect(() => {
+    const updateViewportAndDevice = () => {
+      const mobile = probeDeviceIsMobile();
+      setDetectedIsMobile(mobile);
+      if (!userOverrodeTouchRef.current) {
+        setTouchEnabled(mobile);
+      }
+      const portrait = shouldShowRotateOverlay({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        isTouchDevice: mobile,
+      });
+      setIsPortraitBlocked(portrait);
+      if (portrait && engineRef.current && document.body.dataset.state === 'playing') {
+        engineRef.current.setPhase('paused');
+      }
+    };
+
+    updateViewportAndDevice();
+    window.addEventListener('resize', updateViewportAndDevice);
+    window.addEventListener('orientationchange', updateViewportAndDevice);
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    mq?.addEventListener?.('change', updateViewportAndDevice);
+
+    return () => {
+      window.removeEventListener('resize', updateViewportAndDevice);
+      window.removeEventListener('orientationchange', updateViewportAndDevice);
+      mq?.removeEventListener?.('change', updateViewportAndDevice);
+    };
+  }, []);
+
+  // Mount Three.js engine once cleanly (never re-created on React state updates)
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const engine = new FpsEngine(container, (snapshot) => {
+      setHud(snapshot);
+    });
+    engine.setAudioMix(loadSavedAudioMix());
+    const initialCareer = loadSavedCareerProfile();
+    engine.setLobbyCharacter(initialCareer.characterId);
+    engine.setLobbyOutfit(initialCareer.outfitId);
+    engine.setLobbyWeapon(initialCareer.primaryWeapon);
+    engineRef.current = engine;
+
+    const params = new URLSearchParams(window.location.search);
+    const waveParam = Number(params.get('wave'));
+    const modeParam = params.get('mode');
+    const roomParam = params.get('room');
+    const nameParam = params.get('name');
+
+    if (params.get('autostart') === '1' && modeParam === 'mp') {
+      engine.joinMultiplayerRoom(
+        sanitizeRoomCode(roomParam ?? 'GLOBAL-TDM'),
+        sanitizePlayerName(nameParam ?? 'Operative'),
+      );
+    } else {
+      if (Number.isFinite(waveParam) && waveParam >= 1) {
+        engine.startAtWave(waveParam);
+      }
+      if (params.get('autostart') === '1') {
+        engine.setPhase('playing');
+      }
+    }
+    if (params.get('controls') === 'mobile') {
+      userOverrodeTouchRef.current = true;
+      setTouchEnabled(true);
+    } else if (params.get('controls') === 'pc') {
+      userOverrodeTouchRef.current = true;
+      setTouchEnabled(false);
+    }
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Keyboard shortcuts: M = mute, H = HUD Controls Editor, Escape = close modals
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        if (e.code === 'Escape') {
+          setMultiplayerOpen(false);
+          setSettingsOpen(false);
+        }
+        return;
+      }
+      if (e.code === 'Escape') {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+          return;
+        }
+        if (multiplayerOpen) {
+          setMultiplayerOpen(false);
+          return;
+        }
+      }
+      if (e.code === 'KeyM') {
+        setAudioMix((prev) => ({ ...prev, muted: !prev.muted }));
+      } else if (e.code === 'KeyH' && document.body.dataset.state === 'playing') {
+        setEditingHud((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [settingsOpen, multiplayerOpen]);
+
+  const handleLoadingComplete = useCallback(() => {
+    setLoadingDone(true);
+  }, []);
+
+  const handleStart = useCallback(() => {
+    setEditingHud(false);
+    setSettingsOpen(false);
+    setMultiplayerOpen(false);
+    lastTrackedStatsRef.current = { kills: 0, headshots: 0 };
+    setCareer((c) => recordCareerMatchDelta(c, { killsAdded: 0, headshotsAdded: 0, waveReached: 1, matchStarted: true }));
+    engineRef.current?.selectWeapon(career.primaryWeapon);
+    engineRef.current?.startSoloMode();
+    // Best-effort landscape orientation lock on mobile touch devices
+    if (probeDeviceIsMobile()) {
+      const orientation = screen.orientation as unknown as {
+        lock?: (mode: string) => Promise<void>;
+      };
+      orientation?.lock?.('landscape')?.catch?.(() => {});
+    }
+  }, [career.primaryWeapon]);
+
+  const handleJoinMultiplayer = useCallback((roomCode: string, playerName: string) => {
+    setEditingHud(false);
+    setSettingsOpen(false);
+    setMultiplayerOpen(false);
+    const cleanRoom = sanitizeRoomCode(roomCode);
+    const cleanName = sanitizePlayerName(playerName);
+    setActiveRoomCode(cleanRoom);
+    setSelectedLobbyMode('multiplayer');
+    lastTrackedStatsRef.current = { kills: 0, headshots: 0 };
+    setCareer((c) =>
+      recordCareerMatchDelta(
+        { ...c, callsign: cleanName },
+        { killsAdded: 0, headshotsAdded: 0, waveReached: 1, matchStarted: true },
+      ),
+    );
+    engineRef.current?.selectWeapon(career.primaryWeapon);
+    engineRef.current?.joinMultiplayerRoom(cleanRoom, cleanName);
+    if (probeDeviceIsMobile()) {
+      const orientation = screen.orientation as unknown as {
+        lock?: (mode: string) => Promise<void>;
+      };
+      orientation?.lock?.('landscape')?.catch?.(() => {});
+    }
+  }, [career.primaryWeapon]);
+
+  const handleStartSelectedMode = useCallback(() => {
+    if (selectedLobbyMode === 'multiplayer') {
+      handleJoinMultiplayer(activeRoomCode, career.callsign);
+    } else {
+      handleStart();
+    }
+  }, [selectedLobbyMode, activeRoomCode, career.callsign, handleJoinMultiplayer, handleStart]);
+
+  const handleSelectCharacter = useCallback(
+    (characterId: LobbyCharacterId) => {
+      setCareer((c) => ({ ...c, characterId }));
+      engineRef.current?.setLobbyCharacter(characterId);
+      if (firebaseUser && cloudDocExistsRef.current) {
+        void updateCloudPlayerLoadout(firebaseUser.uid, { characterId }).catch(() => {});
+      }
+    },
+    [firebaseUser],
+  );
+
+  const handleSelectOutfit = useCallback(
+    (outfitId: OutfitId) => {
+      setCareer((c) => ({ ...c, outfitId }));
+      engineRef.current?.setLobbyOutfit(outfitId);
+      if (firebaseUser && cloudDocExistsRef.current) {
+        void updateCloudPlayerLoadout(firebaseUser.uid, { outfitId }).catch(() => {});
+      }
+    },
+    [firebaseUser],
+  );
+
+  const handleSelectPrimaryWeapon = useCallback(
+    (weaponId: WeaponId) => {
+      setCareer((c) => ({ ...c, primaryWeapon: weaponId }));
+      engineRef.current?.setLobbyWeapon(weaponId);
+      if (firebaseUser && cloudDocExistsRef.current) {
+        void updateCloudPlayerLoadout(firebaseUser.uid, { primaryWeapon: weaponId }).catch(() => {});
+      }
+    },
+    [firebaseUser],
+  );
+
+  const handleUpdateCallsign = useCallback(
+    (nextName: string) => {
+      const clean = sanitizePlayerName(nextName);
+      setCareer((c) => ({ ...c, callsign: clean }));
+      if (firebaseUser && cloudDocExistsRef.current) {
+        void updateCloudPlayerLoadout(firebaseUser.uid, {
+          callsign: clean,
+          nameConfirmed: true,
+        }).catch(() => {});
+      }
+    },
+    [firebaseUser],
+  );
+
+  const handleGoogleLogin = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogleAccount();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      if (msg.includes('popup-closed-by-user')) {
+        setAuthError('Sign-in popup was closed. Please try again or continue as Guest.');
+      } else if (msg.includes('popup-blocked')) {
+        setAuthError('Browser blocked the Google sign-in popup. Allow popups or use Guest Operative.');
+      } else {
+        setAuthError('Unable to complete Google Sign-In right now. Try again or continue as Guest.');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleGuestLogin = useCallback(() => {
+    setAuthError(null);
+    setAuthStage('name');
+  }, []);
+
+  const handleConfirmLoginName = useCallback(
+    async (confirmedName: string) => {
+      const cleanName = sanitizePlayerName(confirmedName);
+      setAuthBusy(true);
+      setAuthError(null);
+      const nextProfile: CareerProfile = {
+        ...career,
+        callsign: cleanName,
+      };
+      setCareer(nextProfile);
+      try {
+        if (firebaseUser) {
+          if (cloudDocExistsRef.current) {
+            await updateCloudPlayerLoadout(firebaseUser.uid, {
+              callsign: cleanName,
+              nameConfirmed: true,
+              characterId: nextProfile.characterId,
+              outfitId: nextProfile.outfitId,
+              primaryWeapon: nextProfile.primaryWeapon,
+            });
+          } else {
+            await createCloudPlayerProfile(firebaseUser.uid, {
+              ...nextProfile,
+              nameConfirmed: true,
+            });
+            cloudDocExistsRef.current = true;
+          }
+        } else {
+          try {
+            window.localStorage.setItem(
+              GUEST_SESSION_KEY,
+              JSON.stringify({ active: true, nameConfirmed: true }),
+            );
+          } catch {
+            // Ignore storage errors
+          }
+        }
+        setAuthStage('ready');
+      } catch {
+        // Keep local progress and still allow entering lobby if cloud write fails
+        setAuthStage('ready');
+      } finally {
+        setAuthBusy(false);
+      }
+    },
+    [career, firebaseUser],
+  );
+
+  const handleSignOutAccount = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      window.localStorage.removeItem(GUEST_SESSION_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    try {
+      if (firebaseUser) {
+        await signOutAccount();
+      }
+    } catch {
+      // Ignore signout error
+    } finally {
+      cloudDocExistsRef.current = false;
+      setAuthBusy(false);
+      setAuthStage('login');
+    }
+  }, [firebaseUser]);
+
+  const handleRotateHero = useCallback((deltaRad: number) => {
+    engineRef.current?.rotateLobbyHero(deltaRad);
+  }, []);
+
+  const handleLeaveMultiplayer = useCallback(() => {
+    setEditingHud(false);
+    engineRef.current?.leaveMultiplayer();
+  }, []);
+
+  const handlePause = useCallback(() => {
+    setEditingHud(false);
+    engineRef.current?.setPhase('paused');
+  }, []);
+
+  const handleResume = useCallback(() => {
+    setEditingHud(false);
+    engineRef.current?.setPhase('playing');
+  }, []);
+
+  const handleReturnTitle = useCallback(() => {
+    setEditingHud(false);
+    engineRef.current?.setPhase('title');
+  }, []);
+
+  const handleResetSession = useCallback(() => {
+    setEditingHud(false);
+    engineRef.current?.resetSession();
+    engineRef.current?.setPhase('playing');
+  }, []);
+
+  const handleSelectWeapon = useCallback((id: WeaponId) => {
+    engineRef.current?.selectWeapon(id);
+  }, []);
+
+  const handleThrowGrenade = useCallback(() => {
+    engineRef.current?.throwGrenade();
+  }, []);
+
+  const handleUseMedkit = useCallback(() => {
+    engineRef.current?.useMedkit();
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setAudioMix((prev) => ({ ...prev, muted: !prev.muted }));
+  }, []);
+
+  const handleChangeSfxVolume = useCallback((val: number) => {
+    const clamped = Math.max(0, Math.min(1, val));
+    setAudioMix((prev) => ({ ...prev, sfxVolume: clamped, muted: clamped > 0 ? false : prev.muted }));
+    if (clamped > 0) {
+      engineRef.current?.previewSfxVolume();
+    }
+  }, []);
+
+  const handleChangeMusicVolume = useCallback((val: number) => {
+    const clamped = Math.max(0, Math.min(1, val));
+    setAudioMix((prev) => ({ ...prev, musicVolume: clamped, muted: clamped > 0 ? false : prev.muted }));
+    if (clamped > 0) {
+      engineRef.current?.previewMusicVolume();
+    }
+  }, []);
+
+  const handleToggleTouch = useCallback(() => {
+    userOverrodeTouchRef.current = true;
+    setTouchEnabled((prev) => !prev);
+  }, []);
+
+  const handleToggleHudEdit = useCallback(() => {
+    setEditingHud((prev) => {
+      const next = !prev;
+      if (next && document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenHudEditorFromPause = useCallback(() => {
+    engineRef.current?.setPhase('playing');
+    setEditingHud(true);
+  }, []);
+
+  const handleChangeHudLayout = useCallback((next: HudLayoutSettings) => {
+    setHudLayout(clampHudLayout(next));
+  }, []);
+
+  const handleResetHudLayout = useCallback(() => {
+    setHudLayout(DEFAULT_HUD_LAYOUT);
+  }, []);
+
+  const handleDragHudOffset = useCallback(
+    (slot: 'joystick' | 'actions' | 'weapons' | 'vitals', next: HudOffset) => {
+      setHudLayout((prev) =>
+        clampHudLayout({
+          ...prev,
+          offsets: {
+            ...prev.offsets,
+            [slot]: next,
+          },
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleRestoreHudVisibility = useCallback(() => {
+    setHudLayout((prev) => ({ ...prev, visible: true }));
+  }, []);
+
+  const handleChangeSensitivity = useCallback((val: number) => {
+    setTouchSensitivity(val);
+    if (engineRef.current) {
+      engineRef.current.touchBridge.touchSensitivity = val;
+    }
+  }, []);
+
+  const handleCanvasClick = useCallback(() => {
+    if (hud.phase === 'playing' && !touchEnabled && !editingHud && !isPortraitBlocked) {
+      engineRef.current?.requestDesktopPointerLock();
+    }
+  }, [hud.phase, touchEnabled, editingHud, isPortraitBlocked]);
+
+  const handleSyncHud = useCallback(() => {
+    setHudTick((n) => n + 1);
+  }, []);
+
+  const touchBridge = engineRef.current?.touchBridge;
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden bg-stone-950">
+      {/* Isolated WebGL canvas container */}
+      <div
+        ref={mountRef}
+        data-testid="fps-canvas-mount"
+        onClick={handleCanvasClick}
+        className="fixed inset-0 w-full h-full"
+      />
+
+      {/* Gameplay HUD (BGMI Compass, Minimap, Weapon Deck, Medkit & Frag Grenade, TDM Scoreboard) */}
+      <GameHud
+        hud={hud}
+        touchEnabled={touchEnabled}
+        muted={audioMix.muted}
+        hudLayout={hudLayout}
+        editingHud={editingHud}
+        onToggleTouch={handleToggleTouch}
+        onToggleMute={handleToggleMute}
+        onToggleHudEdit={handleToggleHudEdit}
+        onRestoreHudVisibility={handleRestoreHudVisibility}
+        onPause={handlePause}
+        onSelectWeapon={handleSelectWeapon}
+        onThrowGrenade={handleThrowGrenade}
+        onUseMedkit={handleUseMedkit}
+        onDragOffset={handleDragHudOffset}
+      />
+
+      {/* Multi-Touch Mobile Controls Overlay (auto-enabled on phones, hidden on PC unless toggled) */}
+      {touchBridge && (
+        <MobileControlsOverlay
+          visible={hud.phase === 'playing' && touchEnabled && !isPortraitBlocked}
+          touchBridge={touchBridge}
+          isAds={hud.isAds || touchBridge.adsActive}
+          isCrouching={hud.isCrouching || touchBridge.crouch}
+          isSprinting={hud.isSprinting || touchBridge.sprint}
+          isReloading={hud.isReloading}
+          hudLayout={hudLayout}
+          editingHud={editingHud}
+          onSyncHud={handleSyncHud}
+          onDragOffset={handleDragHudOffset}
+        />
+      )}
+
+      {/* Interactive HUD Controls Editor Bar */}
+      <HudCustomizeModal
+        open={hud.phase === 'playing' && editingHud && !isPortraitBlocked}
+        layout={hudLayout}
+        touchEnabled={touchEnabled}
+        onChangeLayout={handleChangeHudLayout}
+        onResetLayout={handleResetHudLayout}
+        onToggleTouch={handleToggleTouch}
+        onClose={() => setEditingHud(false)}
+      />
+
+      {/* BGMI 3D Character Lobby (Title Phase — visible once Loading + Login + Name Confirmation complete) */}
+      {loadingDone && authStage === 'ready' && hud.phase === 'title' && !settingsOpen && !multiplayerOpen && (
+        <BgmiLobby
+          career={career}
+          selectedMode={selectedLobbyMode}
+          activeRoomCode={activeRoomCode}
+          touchEnabled={touchEnabled}
+          isGoogleSignedIn={Boolean(firebaseUser)}
+          accountEmail={firebaseUser?.email ?? null}
+          onSelectMode={setSelectedLobbyMode}
+          onStartSelectedMode={handleStartSelectedMode}
+          onOpenMultiplayerRooms={() => {
+            setSettingsOpen(false);
+            setMultiplayerOpen(true);
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onSelectCharacter={handleSelectCharacter}
+          onSelectOutfit={handleSelectOutfit}
+          onSelectPrimaryWeapon={handleSelectPrimaryWeapon}
+          onUpdateCallsign={handleUpdateCallsign}
+          onRotateHero={handleRotateHero}
+          onLinkGoogleAccount={() => void handleGoogleLogin()}
+          onSignOutAccount={() => void handleSignOutAccount()}
+        />
+      )}
+
+      {/* Settings Modal, Pause Menu & Game Over Modal */}
+      {loadingDone && authStage === 'ready' && !multiplayerOpen && (
+        <TitleAndPauseModals
+          hud={hud}
+          touchEnabled={touchEnabled}
+          detectedDevice={detectedIsMobile ? 'mobile' : 'pc'}
+          audioMix={audioMix}
+          touchSensitivity={touchSensitivity}
+          hudLayout={hudLayout}
+          settingsOpen={settingsOpen}
+          onStart={handleStart}
+          onOpenMultiplayer={() => {
+            setSettingsOpen(false);
+            setMultiplayerOpen(true);
+          }}
+          onLeaveMultiplayer={handleLeaveMultiplayer}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onCloseSettings={() => {
+            setSettingsOpen(false);
+            engineRef.current?.stopMusicIfNotPlaying();
+          }}
+          onResume={handleResume}
+          onResetSession={handleResetSession}
+          onReturnTitle={handleReturnTitle}
+          onToggleTouch={handleToggleTouch}
+          onToggleMute={handleToggleMute}
+          onChangeSfxVolume={handleChangeSfxVolume}
+          onChangeMusicVolume={handleChangeMusicVolume}
+          onOpenHudEditor={handleOpenHudEditorFromPause}
+          onChangeSensitivity={handleChangeSensitivity}
+          onChangeHudLayout={handleChangeHudLayout}
+          onResetHudLayout={handleResetHudLayout}
+        />
+      )}
+
+      {/* Online Multiplayer Lobby Modal (Delhi ↔ Mumbai Cross-City TDM Rooms — Locked to Confirmed Login Name!) */}
+      {loadingDone && authStage === 'ready' && hud.phase === 'title' && (
+        <MultiplayerLobbyModal
+          open={multiplayerOpen}
+          confirmedPlayerName={career.callsign}
+          initialRoomCode={inviteRoomCode}
+          connectionError={hud.multiplayer.errorMessage}
+          onJoinRoom={handleJoinMultiplayer}
+          onClose={() => setMultiplayerOpen(false)}
+        />
+      )}
+
+      {/* Real-Life Google Login + Operative Name Creation & Confirmation Gate */}
+      {loadingDone && authStage !== 'ready' && (
+        <LoginAndNameGate
+          stage={authStage}
+          initialName={career.callsign}
+          selectedCharacter={career.characterId}
+          authEmail={firebaseUser?.email ?? null}
+          isGoogleUser={Boolean(firebaseUser)}
+          authBusy={authBusy}
+          authError={authError}
+          onGoogleLogin={() => void handleGoogleLogin()}
+          onGuestLogin={handleGuestLogin}
+          onSelectCharacter={handleSelectCharacter}
+          onConfirmName={(name) => void handleConfirmLoginName(name)}
+          onSwitchAccount={() => void handleSignOutAccount()}
+        />
+      )}
+
+      {/* Initial DEADLY WORLD Loading Screen */}
+      <LoadingScreen visible={!loadingDone} onComplete={handleLoadingComplete} />
+
+      {/* Landscape-Only Enforcement Gate (blocks Portrait on phones/compact screens) */}
+      <RotateDeviceOverlay visible={isPortraitBlocked} />
+    </main>
+  );
+}
+
+export default App;

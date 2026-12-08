@@ -1,0 +1,1892 @@
+export type WeaponId = 'mk_23' | 'glock_17' | 'kriss';
+
+export interface WeaponConfig {
+  id: WeaponId;
+  slot: number;
+  label: string;
+  role: string;
+  firerate: number; // Godot firerate multiplier
+  shotCooldown: number; // Seconds between shots
+  maxBullets: number;
+  startAmmo: number; // Limited starting reserve ammo
+  maxReserveAmmo: number; // Hard cap for reserve ammo pickups
+  pickupAmmo: number; // Ammo granted by an ammo drop
+  damage: number;
+  reloadDuration: number;
+  recoilPitch: number;
+  recoilYaw: number;
+  adsFov: number;
+  modelUrl: string;
+  shootAudioUrl: string;
+  reloadAudioUrl: string;
+  drawAudioUrl: string;
+  outAudioUrl: string;
+}
+
+export const WEAPON_CONFIGS: readonly WeaponConfig[] = [
+  {
+    id: 'mk_23',
+    slot: 1,
+    label: 'MK 23',
+    role: 'Heavy Pistol',
+    firerate: 2.0,
+    shotCooldown: 0.34,
+    maxBullets: 12,
+    startAmmo: 36,
+    maxReserveAmmo: 72,
+    pickupAmmo: 12,
+    damage: 45,
+    reloadDuration: 1.2,
+    recoilPitch: 0.044,
+    recoilYaw: 0.014,
+    adsFov: 44,
+    modelUrl: '/assets/models/weapons/mk_23/scene.gltf',
+    shootAudioUrl: '/assets/audios/weapons/mk_23/fire.ogg',
+    reloadAudioUrl: '/assets/audios/weapons/mk_23/reload.ogg',
+    drawAudioUrl: '/assets/audios/weapons/mk_23/draw.ogg',
+    outAudioUrl: '/assets/audios/weapons/mk_23/out.ogg',
+  },
+  {
+    id: 'glock_17',
+    slot: 2,
+    label: 'Glock 17',
+    role: 'Tactical Sidearm',
+    firerate: 3.0,
+    shotCooldown: 0.22,
+    maxBullets: 12,
+    startAmmo: 48,
+    maxReserveAmmo: 84,
+    pickupAmmo: 16,
+    damage: 36,
+    reloadDuration: 1.15,
+    recoilPitch: 0.032,
+    recoilYaw: 0.012,
+    adsFov: 45,
+    modelUrl: '/assets/models/weapons/glock_17/scene.gltf',
+    shootAudioUrl: '/assets/audios/weapons/glock_17/fire.ogg',
+    reloadAudioUrl: '/assets/audios/weapons/glock_17/reload.ogg',
+    drawAudioUrl: '/assets/audios/weapons/glock_17/draw.ogg',
+    outAudioUrl: '/assets/audios/weapons/glock_17/out.ogg',
+  },
+  {
+    id: 'kriss',
+    slot: 3,
+    label: 'Kriss Vector',
+    role: 'Rapid SMG',
+    firerate: 6.0,
+    shotCooldown: 0.1,
+    maxBullets: 32,
+    startAmmo: 64,
+    maxReserveAmmo: 128,
+    pickupAmmo: 32,
+    damage: 26,
+    reloadDuration: 1.45,
+    recoilPitch: 0.025,
+    recoilYaw: 0.016,
+    adsFov: 40,
+    modelUrl: '/assets/models/weapons/kriss/scene.gltf',
+    shootAudioUrl: '/assets/audios/weapons/kriss/shoot.ogg',
+    reloadAudioUrl: '/assets/audios/weapons/kriss/reload.ogg',
+    drawAudioUrl: '/assets/audios/weapons/kriss/draw.ogg',
+    outAudioUrl: '/assets/audios/weapons/kriss/out.ogg',
+  },
+] as const;
+
+export interface WeaponRuntimeState {
+  id: WeaponId;
+  bullets: number;
+  ammo: number;
+  maxBullets: number;
+  cooldownTimer: number;
+  reloadTimer: number;
+  drawTimer: number;
+}
+
+export function createInitialArsenal(): Record<WeaponId, WeaponRuntimeState> {
+  const out = {} as Record<WeaponId, WeaponRuntimeState>;
+  for (const cfg of WEAPON_CONFIGS) {
+    out[cfg.id] = {
+      id: cfg.id,
+      bullets: cfg.maxBullets,
+      ammo: cfg.startAmmo,
+      maxBullets: cfg.maxBullets,
+      cooldownTimer: 0,
+      reloadTimer: 0,
+      drawTimer: 0,
+    };
+  }
+  return out;
+}
+
+export function getWeaponConfig(id: WeaponId): WeaponConfig {
+  const found = WEAPON_CONFIGS.find((w) => w.id === id);
+  return found ?? WEAPON_CONFIGS[0];
+}
+
+export type AmmoColorTier = 'normal' | 'warning' | 'critical';
+
+/**
+ * Matches Godot hud.gd thresholds:
+ * < max_bullets / 4 => red (#ff0000)
+ * < max_bullets / 2 => amber (#dd761b)
+ * otherwise => white (#ffffff)
+ */
+export function getAmmoColorTier(bullets: number, maxBullets: number): AmmoColorTier {
+  if (bullets < maxBullets / 4) return 'critical';
+  if (bullets < maxBullets / 2) return 'warning';
+  return 'normal';
+}
+
+export type FireOutcome = 'fired' | 'empty' | 'busy';
+
+export function attemptFire(state: WeaponRuntimeState, config: WeaponConfig): FireOutcome {
+  if (state.reloadTimer > 0 || state.drawTimer > 0 || state.cooldownTimer > 0) {
+    return 'busy';
+  }
+  if (state.bullets <= 0) {
+    state.cooldownTimer = 0.25;
+    return 'empty';
+  }
+  state.bullets -= 1;
+  state.cooldownTimer = config.shotCooldown;
+  return 'fired';
+}
+
+export function attemptReload(state: WeaponRuntimeState, config: WeaponConfig): boolean {
+  if (state.reloadTimer > 0 || state.drawTimer > 0) return false;
+  if (state.bullets >= state.maxBullets || state.ammo <= 0) return false;
+  state.reloadTimer = config.reloadDuration;
+  return true;
+}
+
+/**
+ * Returns true when the equipped magazine is completely empty, reserve ammo is available,
+ * and the weapon is not currently reloading or drawing — triggers BGMI-style auto-reload.
+ */
+export function shouldAutoReload(state: WeaponRuntimeState): boolean {
+  return state.bullets <= 0 && state.ammo > 0 && state.reloadTimer <= 0 && state.drawTimer <= 0;
+}
+
+export function tickWeaponTimers(state: WeaponRuntimeState, dt: number): { reloadCompleted: boolean } {
+  let reloadCompleted = false;
+  if (state.cooldownTimer > 0) {
+    state.cooldownTimer = Math.max(0, state.cooldownTimer - dt);
+  }
+  if (state.drawTimer > 0) {
+    state.drawTimer = Math.max(0, state.drawTimer - dt);
+  }
+  if (state.reloadTimer > 0) {
+    state.reloadTimer = Math.max(0, state.reloadTimer - dt);
+    if (state.reloadTimer === 0) {
+      const needed = state.maxBullets - state.bullets;
+      const transfer = Math.min(needed, state.ammo);
+      state.bullets += transfer;
+      state.ammo -= transfer;
+      reloadCompleted = true;
+    }
+  }
+  return { reloadCompleted };
+}
+
+/**
+ * Replenishes limited reserve ammo from a zombie Ammo Crate drop.
+ * Grants primary pack to active weapon and a smaller backup pack to sidearms.
+ */
+export function applyAmmoPickup(
+  arsenal: Record<WeaponId, WeaponRuntimeState>,
+  activeWeaponId: WeaponId,
+): { activeAdded: number; totalAdded: number } {
+  let activeAdded = 0;
+  let totalAdded = 0;
+
+  for (const cfg of WEAPON_CONFIGS) {
+    const st = arsenal[cfg.id];
+    const grant = cfg.id === activeWeaponId ? cfg.pickupAmmo : Math.max(6, Math.round(cfg.pickupAmmo * 0.45));
+    const room = Math.max(0, cfg.maxReserveAmmo - st.ammo);
+    const added = Math.min(grant, room);
+    st.ammo += added;
+    totalAdded += added;
+    if (cfg.id === activeWeaponId) {
+      activeAdded = added;
+    }
+  }
+
+  return { activeAdded, totalAdded };
+}
+
+export function computeArsenalAmmoRatio(arsenal: Record<WeaponId, WeaponRuntimeState>): number {
+  let current = 0;
+  let max = 0;
+  for (const cfg of WEAPON_CONFIGS) {
+    const st = arsenal[cfg.id];
+    current += st.bullets + st.ammo;
+    max += cfg.maxBullets + cfg.maxReserveAmmo;
+  }
+  return max > 0 ? current / max : 1;
+}
+
+export interface JoystickOutput {
+  x: number; // -1 (left) to +1 (right)
+  y: number; // -1 (forward/up) to +1 (backward/down)
+  knobX: number; // pixel offset X clamped to radius
+  knobY: number; // pixel offset Y clamped to radius
+  magnitude: number; // 0..1
+  autoSprint: boolean;
+}
+
+export function computeJoystickInput(
+  dx: number,
+  dy: number,
+  radius: number,
+  deadzone = 0.14,
+  autoSprintThreshold = 0.85,
+): JoystickOutput {
+  const safeRadius = Math.max(1, radius);
+  const dist = Math.hypot(dx, dy);
+  const clampedDist = Math.min(dist, safeRadius);
+  const scale = dist > 0 ? clampedDist / dist : 0;
+  const knobX = dx * scale;
+  const knobY = dy * scale;
+  const normMag = clampedDist / safeRadius;
+
+  if (normMag < deadzone) {
+    return { x: 0, y: 0, knobX, knobY, magnitude: 0, autoSprint: false };
+  }
+
+  const rescaled = (normMag - deadzone) / (1 - deadzone);
+  const dirX = dist > 0 ? dx / dist : 0;
+  const dirY = dist > 0 ? dy / dist : 0;
+  const x = dirX * rescaled;
+  const y = dirY * rescaled;
+  const autoSprint = y < -autoSprintThreshold && Math.abs(x) < 0.55;
+
+  return {
+    x,
+    y,
+    knobX,
+    knobY,
+    magnitude: rescaled,
+    autoSprint,
+  };
+}
+
+export const MAX_PITCH_RAD = (85 * Math.PI) / 180;
+
+export const DEFAULT_TOUCH_SENSITIVITY = 0.0062;
+export const DEFAULT_MOUSE_SENSITIVITY = 0.0031;
+
+export function computeMouseSensitivity(touchSensitivity: number): number {
+  const safeTouch = Number.isFinite(touchSensitivity) ? Math.max(0.002, Math.min(0.014, touchSensitivity)) : DEFAULT_TOUCH_SENSITIVITY;
+  return Number((DEFAULT_MOUSE_SENSITIVITY * (safeTouch / DEFAULT_TOUCH_SENSITIVITY)).toFixed(6));
+}
+
+export function applyLookDelta(
+  yaw: number,
+  pitch: number,
+  dx: number,
+  dy: number,
+  sensitivity: number,
+): { yaw: number; pitch: number } {
+  const nextYaw = yaw - dx * sensitivity;
+  const nextPitch = Math.max(
+    -MAX_PITCH_RAD,
+    Math.min(MAX_PITCH_RAD, pitch - dy * sensitivity),
+  );
+  return { yaw: nextYaw, pitch: nextPitch };
+}
+
+export interface BarrelLogicState {
+  id: string;
+  x: number;
+  z: number;
+  durability: number;
+  exploded: boolean;
+}
+
+export const BARREL_BLAST_RADIUS = 11.5;
+
+/**
+ * Matches Godot barrel.gd chain-reaction damage formula:
+ * explosion_distance = 5 * distance
+ * damage = 300 - explosion_distance
+ */
+export function computeBarrelSplashDamage(distance: number): number {
+  if (distance > BARREL_BLAST_RADIUS) return 0;
+  return Math.max(0, Math.round(300 - 5 * distance));
+}
+
+export function applyBarrelDamage(
+  barrel: BarrelLogicState,
+  damage: number,
+): { justExploded: boolean } {
+  if (barrel.exploded || barrel.durability <= 0) {
+    return { justExploded: false };
+  }
+  barrel.durability -= Math.max(0, damage);
+  if (barrel.durability <= 0) {
+    barrel.durability = 0;
+    barrel.exploded = true;
+    return { justExploded: true };
+  }
+  return { justExploded: false };
+}
+
+// ============================================================
+// Player Health & Zombie Combat / Wave / Drop Rules
+// ============================================================
+
+export const PLAYER_MAX_HP = 100;
+export const HP_PICKUP_AMOUNT = 28;
+export const HEADSHOT_MULTIPLIER = 2.0;
+
+export function applyPlayerDamage(currentHp: number, damage: number): { hp: number; dead: boolean } {
+  const next = Math.max(0, Math.round(currentHp - Math.max(0, damage)));
+  return { hp: next, dead: next <= 0 };
+}
+
+export function applyPlayerHeal(
+  currentHp: number,
+  amount: number,
+  maxHp = PLAYER_MAX_HP,
+): { hp: number; healed: number } {
+  const clamped = Math.min(maxHp, Math.round(currentHp + Math.max(0, amount)));
+  return { hp: clamped, healed: Math.max(0, clamped - currentHp) };
+}
+
+export type ZombieArchetype = 'walker' | 'runner' | 'brute' | 'monster';
+
+export interface ZombieArchetypeSpec {
+  archetype: ZombieArchetype;
+  maxHp: number;
+  speed: number;
+  attackDamage: number;
+  attackRange: number;
+  attackCooldown: number;
+  radius: number;
+  scale: number;
+}
+
+export const ZOMBIE_SPECS: Record<ZombieArchetype, ZombieArchetypeSpec> = {
+  walker: {
+    archetype: 'walker',
+    maxHp: 90,
+    speed: 3.1,
+    attackDamage: 14,
+    attackRange: 1.9,
+    attackCooldown: 1.15,
+    radius: 0.48,
+    scale: 1.0,
+  },
+  runner: {
+    archetype: 'runner',
+    maxHp: 65,
+    speed: 4.9,
+    attackDamage: 11,
+    attackRange: 1.8,
+    attackCooldown: 0.85,
+    radius: 0.44,
+    scale: 0.94,
+  },
+  brute: {
+    archetype: 'brute',
+    maxHp: 210,
+    speed: 2.35,
+    attackDamage: 24,
+    attackRange: 2.15,
+    attackCooldown: 1.45,
+    radius: 0.62,
+    scale: 1.24,
+  },
+  monster: {
+    archetype: 'monster',
+    maxHp: 175,
+    speed: 3.45,
+    attackDamage: 21,
+    attackRange: 2.2,
+    attackCooldown: 1.25,
+    radius: 0.62,
+    scale: 1.0,
+  },
+};
+
+export interface ZombieLogicState {
+  id: string;
+  archetype: ZombieArchetype;
+  x: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  attackDamage: number;
+  attackRange: number;
+  attackCooldown: number;
+  attackTimer: number;
+  attackAnimTimer: number;
+  hitFlashTimer: number;
+  flinchTimer: number;
+  walkPhase: number;
+  dead: boolean;
+  deathTimer: number;
+  deathDirX: number;
+  deathDirZ: number;
+}
+
+export type WaveThreatLevel = 'Standard' | 'Elevated' | 'Severe' | 'Extreme' | 'Nightmare';
+
+export interface WaveDifficultyProfile {
+  wave: number;
+  speedMultiplier: number;
+  damageMultiplier: number;
+  hpMultiplier: number;
+  attackCooldownMultiplier: number;
+  threatLevel: WaveThreatLevel;
+}
+
+export const WAVE_SCALING_LIMITS = {
+  speedPerWave: 0.075,
+  maxSpeedBonus: 0.65,
+  damagePerWave: 0.12,
+  maxDamageBonus: 1.5,
+  hpPerWave: 0.12,
+  maxHpBonus: 1.8,
+  cooldownReductionPerWave: 0.03,
+  minCooldownMultiplier: 0.72,
+} as const;
+
+/**
+ * Dynamically scales zombie movement speed, melee damage output, health,
+ * and attack cadence based on the current wave number.
+ */
+export function computeWaveDifficulty(wave: number): WaveDifficultyProfile {
+  const safeWave = Number.isFinite(wave) ? Math.max(1, Math.floor(wave)) : 1;
+  const steps = safeWave - 1;
+
+  const speedMultiplier = Number(
+    (1 + Math.min(WAVE_SCALING_LIMITS.maxSpeedBonus, steps * WAVE_SCALING_LIMITS.speedPerWave)).toFixed(3),
+  );
+  const damageMultiplier = Number(
+    (1 + Math.min(WAVE_SCALING_LIMITS.maxDamageBonus, steps * WAVE_SCALING_LIMITS.damagePerWave)).toFixed(3),
+  );
+  const hpMultiplier = Number(
+    (1 + Math.min(WAVE_SCALING_LIMITS.maxHpBonus, steps * WAVE_SCALING_LIMITS.hpPerWave)).toFixed(3),
+  );
+  const attackCooldownMultiplier = Number(
+    Math.max(
+      WAVE_SCALING_LIMITS.minCooldownMultiplier,
+      1 - steps * WAVE_SCALING_LIMITS.cooldownReductionPerWave,
+    ).toFixed(3),
+  );
+
+  let threatLevel: WaveThreatLevel = 'Standard';
+  if (safeWave >= 11) threatLevel = 'Nightmare';
+  else if (safeWave >= 8) threatLevel = 'Extreme';
+  else if (safeWave >= 5) threatLevel = 'Severe';
+  else if (safeWave >= 3) threatLevel = 'Elevated';
+
+  return {
+    wave: safeWave,
+    speedMultiplier,
+    damageMultiplier,
+    hpMultiplier,
+    attackCooldownMultiplier,
+    threatLevel,
+  };
+}
+
+export function createZombieLogic(
+  id: string,
+  archetype: ZombieArchetype,
+  x: number,
+  z: number,
+  wave: number,
+): ZombieLogicState {
+  const spec = ZOMBIE_SPECS[archetype];
+  const difficulty = computeWaveDifficulty(wave);
+  const maxHp = Math.round(spec.maxHp * difficulty.hpMultiplier);
+  const scaledSpeed = Number((spec.speed * difficulty.speedMultiplier).toFixed(3));
+  const scaledDamage = Math.max(1, Math.round(spec.attackDamage * difficulty.damageMultiplier));
+  const scaledCooldown = Number((spec.attackCooldown * difficulty.attackCooldownMultiplier).toFixed(3));
+
+  return {
+    id,
+    archetype,
+    x,
+    z,
+    yaw: 0,
+    hp: maxHp,
+    maxHp,
+    speed: scaledSpeed,
+    attackDamage: scaledDamage,
+    attackRange: spec.attackRange,
+    attackCooldown: scaledCooldown,
+    attackTimer: 0.35,
+    attackAnimTimer: 0,
+    hitFlashTimer: 0,
+    flinchTimer: 0,
+    walkPhase: Math.random() * Math.PI * 2,
+    dead: false,
+    deathTimer: 0,
+    deathDirX: 0,
+    deathDirZ: -1,
+  };
+}
+
+export function getWaveZombieCount(wave: number): number {
+  const safeWave = Number.isFinite(wave) ? Math.max(1, Math.floor(wave)) : 1;
+  return Math.min(18, 4 + safeWave * 2);
+}
+
+export function pickZombieArchetypeForWave(wave: number, index: number): ZombieArchetype {
+  // Spawn the Monster_001 FBX apex zombie starting right in Wave 1 (dead-center lane 1) and across higher waves
+  if (index === 1 || (wave >= 2 && index % 5 === 1)) return 'monster';
+  if (wave >= 2 && index % 4 === 3) return 'runner';
+  if (wave >= 3 && index % 5 === 4) return 'brute';
+  if (wave === 1 && index === 4) return 'runner';
+  return 'walker';
+}
+
+export function applyZombieDamage(
+  zombie: ZombieLogicState,
+  baseDamage: number,
+  isHeadshot: boolean,
+  knockDirX = 0,
+  knockDirZ = -1,
+): { dealtDamage: number; justDied: boolean; headshot: boolean } {
+  if (zombie.dead || zombie.hp <= 0) {
+    return { dealtDamage: 0, justDied: false, headshot: isHeadshot };
+  }
+  const dealtDamage = Math.max(1, Math.round(baseDamage * (isHeadshot ? HEADSHOT_MULTIPLIER : 1)));
+  zombie.hp -= dealtDamage;
+  zombie.hitFlashTimer = 0.14;
+  zombie.flinchTimer = isHeadshot ? 0.28 : 0.18;
+
+  if (zombie.hp <= 0) {
+    zombie.hp = 0;
+    zombie.dead = true;
+    zombie.deathTimer = 0;
+    const len = Math.hypot(knockDirX, knockDirZ) || 1;
+    zombie.deathDirX = knockDirX / len;
+    zombie.deathDirZ = knockDirZ / len;
+    return { dealtDamage, justDied: true, headshot: isHeadshot };
+  }
+  return { dealtDamage, justDied: false, headshot: isHeadshot };
+}
+
+export type DropType = 'hp' | 'ammo';
+
+/**
+ * Determines whether a slain zombie drops an HP Medkit, an Ammo Crate, or nothing.
+ * Adaptive weights: injured players see more HP drops, low-ammo players see more Ammo drops.
+ * Approximately 82% of zombie kills drop a useful supply crate (some HP, some Ammo).
+ */
+export function determineZombieDrop(
+  playerHp: number,
+  playerMaxHp: number,
+  ammoRatio: number,
+  roll: number,
+): DropType | null {
+  const r = Math.max(0, Math.min(0.9999, roll));
+  const hpRatio = playerMaxHp > 0 ? playerHp / playerMaxHp : 1;
+
+  let hpChance = 0.32;
+  let ammoChance = 0.5;
+
+  if (hpRatio < 0.55) {
+    hpChance = 0.48;
+    ammoChance = 0.38;
+  } else if (hpRatio >= 0.98) {
+    hpChance = 0.22;
+    ammoChance = 0.6;
+  }
+
+  if (ammoRatio < 0.35) {
+    ammoChance = Math.min(0.66, ammoChance + 0.14);
+    hpChance = Math.max(0.22, 0.88 - ammoChance);
+  }
+
+  if (r < hpChance) return 'hp';
+  if (r < hpChance + ammoChance) return 'ammo';
+  return null;
+}
+
+export function stepZombieAi(
+  zombie: ZombieLogicState,
+  playerX: number,
+  playerZ: number,
+  obstacles: readonly BoxObstacle[],
+  peers: readonly ZombieLogicState[],
+  dt: number,
+): { attackedPlayer: boolean; damage: number } {
+  const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+
+  if (zombie.hitFlashTimer > 0) zombie.hitFlashTimer = Math.max(0, zombie.hitFlashTimer - clampedDt);
+  if (zombie.flinchTimer > 0) zombie.flinchTimer = Math.max(0, zombie.flinchTimer - clampedDt);
+  if (zombie.attackAnimTimer > 0) {
+    zombie.attackAnimTimer = Math.max(0, zombie.attackAnimTimer - clampedDt);
+  }
+
+  if (zombie.dead) {
+    zombie.deathTimer += clampedDt;
+    return { attackedPlayer: false, damage: 0 };
+  }
+
+  if (zombie.attackTimer > 0) {
+    zombie.attackTimer = Math.max(0, zombie.attackTimer - clampedDt);
+  }
+
+  const dx = playerX - zombie.x;
+  const dz = playerZ - zombie.z;
+  const dist = Math.hypot(dx, dz);
+
+  // Smoothly turn to face player
+  const targetYaw = Math.atan2(dx, dz);
+  let yawDiff = targetYaw - zombie.yaw;
+  while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+  while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+  zombie.yaw += yawDiff * (1 - Math.exp(-8 * clampedDt));
+
+  let attackedPlayer = false;
+  let damage = 0;
+
+  // Melee attack check
+  if (dist <= zombie.attackRange) {
+    if (zombie.attackTimer <= 0 && zombie.flinchTimer <= 0.06) {
+      zombie.attackTimer = zombie.attackCooldown;
+      zombie.attackAnimTimer = 0.45;
+      attackedPlayer = true;
+      damage = zombie.attackDamage;
+    }
+  } else {
+    // Advance toward player with brief slow-down during hit flinch
+    const flinchSlow = zombie.flinchTimer > 0 ? 0.35 : 1.0;
+    const invDist = dist > 0.001 ? 1 / dist : 0;
+    let moveX = dx * invDist;
+    let moveZ = dz * invDist;
+
+    // Soft separation from other living zombies so hordes fan out naturally
+    for (const other of peers) {
+      if (other === zombie || other.dead) continue;
+      const sx = zombie.x - other.x;
+      const sz = zombie.z - other.z;
+      const sDistSq = sx * sx + sz * sz;
+      const minSep = 1.25;
+      if (sDistSq > 0.0001 && sDistSq < minSep * minSep) {
+        const sDist = Math.sqrt(sDistSq);
+        const push = (minSep - sDist) / minSep;
+        moveX += (sx / sDist) * push * 1.4;
+        moveZ += (sz / sDist) * push * 1.4;
+      }
+    }
+
+    const mLen = Math.hypot(moveX, moveZ) || 1;
+    let nextX = zombie.x + (moveX / mLen) * zombie.speed * flinchSlow * clampedDt;
+    let nextZ = zombie.z + (moveZ / mLen) * zombie.speed * flinchSlow * clampedDt;
+
+    const spec = ZOMBIE_SPECS[zombie.archetype];
+    const r = spec.radius;
+    const limitX = ARENA_HALF_X - r;
+    const limitZ = ARENA_HALF_Z - r;
+    nextX = Math.max(-limitX, Math.min(limitX, nextX));
+    nextZ = Math.max(-limitZ, Math.min(limitZ, nextZ));
+
+    // Slide around cover / walls
+    for (const box of obstacles) {
+      const closestX = Math.max(box.minX, Math.min(nextX, box.maxX));
+      const closestZ = Math.max(box.minZ, Math.min(nextZ, box.maxZ));
+      const ox = nextX - closestX;
+      const oz = nextZ - closestZ;
+      const dSq = ox * ox + oz * oz;
+      if (dSq < r * r) {
+        const d = Math.sqrt(dSq);
+        if (d > 0.0001) {
+          const push = r - d;
+          nextX += (ox / d) * push;
+          nextZ += (oz / d) * push;
+        }
+      }
+    }
+
+    zombie.x = nextX;
+    zombie.z = nextZ;
+    zombie.walkPhase += clampedDt * zombie.speed * 2.55;
+  }
+
+  return { attackedPlayer, damage };
+}
+
+// ============================================================
+// Device Auto-Detection, Orientation Gate & HUD Layout State
+// ============================================================
+
+export interface DeviceProbe {
+  hasTouchPoints: boolean;
+  coarsePointer: boolean;
+  userAgent: string;
+}
+
+export function detectIsTouchDevice(probe: DeviceProbe): boolean {
+  if (probe.coarsePointer) return true;
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(probe.userAgent)) {
+    return true;
+  }
+  return probe.hasTouchPoints && probe.userAgent.includes('Touch');
+}
+
+export function shouldShowRotateOverlay(params: {
+  width: number;
+  height: number;
+  isTouchDevice: boolean;
+}): boolean {
+  if (params.height <= params.width) return false;
+  // Enforce landscape-only on mobile/touch devices and compact portrait viewports
+  return params.isTouchDevice || params.width < 900;
+}
+
+export interface HudOffset {
+  x: number;
+  y: number;
+}
+
+export interface HudLayoutSettings {
+  visible: boolean;
+  minimalMode: boolean;
+  opacity: number; // 0.35 .. 1.0
+  controlScale: number; // 0.78 .. 1.25
+  offsets: {
+    joystick: HudOffset;
+    actions: HudOffset;
+    weapons: HudOffset;
+    vitals: HudOffset;
+  };
+}
+
+export const DEFAULT_HUD_LAYOUT: HudLayoutSettings = {
+  visible: true,
+  minimalMode: false,
+  opacity: 0.92,
+  controlScale: 1.0,
+  offsets: {
+    joystick: { x: 0, y: 0 },
+    actions: { x: 0, y: 0 },
+    weapons: { x: 0, y: 0 },
+    vitals: { x: 0, y: 0 },
+  },
+};
+
+export function clampHudLayout(layout: Partial<HudLayoutSettings>): HudLayoutSettings {
+  const clampOffset = (o?: Partial<HudOffset>): HudOffset => ({
+    x: Math.max(-220, Math.min(220, Number(o?.x ?? 0) || 0)),
+    y: Math.max(-180, Math.min(180, Number(o?.y ?? 0) || 0)),
+  });
+  return {
+    visible: layout.visible ?? true,
+    minimalMode: layout.minimalMode ?? false,
+    opacity: Math.max(0.35, Math.min(1, Number(layout.opacity ?? 0.92) || 0.92)),
+    controlScale: Math.max(0.78, Math.min(1.25, Number(layout.controlScale ?? 1) || 1)),
+    offsets: {
+      joystick: clampOffset(layout.offsets?.joystick),
+      actions: clampOffset(layout.offsets?.actions),
+      weapons: clampOffset(layout.offsets?.weapons),
+      vitals: clampOffset(layout.offsets?.vitals),
+    },
+  };
+}
+
+// ============================================================
+// Player Kinematics & Arena Collision
+// ============================================================
+
+export interface BoxObstacle {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface PlayerKinematics {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  pitch: number;
+  speed: number;
+  eyeHeight: number;
+  onGround: boolean;
+  coyoteTimer: number;
+  jumpBufferTimer: number;
+}
+
+export interface MoveInputState {
+  moveX: number; // -1..1 right
+  moveZ: number; // -1..1 back (-1 forward)
+  sprint: boolean;
+  crouch: boolean;
+  jumpPressed: boolean;
+}
+
+export const PLAYER_RADIUS = 0.55;
+export const STAND_EYE_HEIGHT = 1.72;
+export const CROUCH_EYE_HEIGHT = 0.96;
+export const WALK_SPEED = 9.6;
+export const SPRINT_SPEED = 14.4;
+export const CROUCH_SPEED = 5.4;
+export const GRAVITY = 32.0;
+export const JUMP_VELOCITY = 10.6;
+export const ARENA_HALF_X = 32;
+export const ARENA_HALF_Z = 40;
+export const ARENA_HALF_EXTENT = ARENA_HALF_X;
+
+export function createInitialPlayer(): PlayerKinematics {
+  return {
+    x: 0,
+    y: 0,
+    z: 31,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: 0, // Facing straight North (-Z) from Team Red base down the TDM center arena
+    pitch: -0.03,
+    speed: WALK_SPEED,
+    eyeHeight: STAND_EYE_HEIGHT,
+    onGround: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+  };
+}
+
+export function stepPlayerMovement(
+  player: PlayerKinematics,
+  input: MoveInputState,
+  obstacles: readonly BoxObstacle[],
+  dt: number,
+): { jumped: boolean; landed: boolean; horizontalSpeed: number } {
+  const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+  let jumped = false;
+  let landed = false;
+
+  // Target speed & eye height (matches Godot movement.gd with agile BGMI tuning)
+  const isMovingForward = input.moveZ < -0.15;
+  const effectiveSprint = input.sprint && !input.crouch && isMovingForward;
+  const targetSpeed = input.crouch
+    ? CROUCH_SPEED
+    : effectiveSprint
+      ? SPRINT_SPEED
+      : WALK_SPEED;
+  const speedBlend = 1 - Math.exp(-7 * clampedDt);
+  player.speed += (targetSpeed - player.speed) * speedBlend;
+
+  const targetEye = input.crouch ? CROUCH_EYE_HEIGHT : STAND_EYE_HEIGHT;
+  const crouchBlend = 1 - Math.exp(-10 * clampedDt);
+  player.eyeHeight += (targetEye - player.eyeHeight) * crouchBlend;
+
+  const sinY = Math.sin(player.yaw);
+  const cosY = Math.cos(player.yaw);
+
+  let inX = input.moveX;
+  let inZ = input.moveZ;
+  const len = Math.hypot(inX, inZ);
+  if (len > 1) {
+    inX /= len;
+    inZ /= len;
+  }
+
+  const worldDirX = cosY * inX + sinY * inZ;
+  const worldDirZ = -sinY * inX + cosY * inZ;
+
+  const targetVx = worldDirX * player.speed;
+  const targetVz = worldDirZ * player.speed;
+  const accelRate = player.onGround ? 12 : 4;
+  const velBlend = 1 - Math.exp(-accelRate * clampedDt);
+  player.vx += (targetVx - player.vx) * velBlend;
+  player.vz += (targetVz - player.vz) * velBlend;
+
+  if (input.jumpPressed) {
+    player.jumpBufferTimer = 0.12;
+  } else if (player.jumpBufferTimer > 0) {
+    player.jumpBufferTimer = Math.max(0, player.jumpBufferTimer - clampedDt);
+  }
+
+  if (player.onGround) {
+    player.coyoteTimer = 0.1;
+  } else if (player.coyoteTimer > 0) {
+    player.coyoteTimer = Math.max(0, player.coyoteTimer - clampedDt);
+  }
+
+  if (player.jumpBufferTimer > 0 && player.coyoteTimer > 0) {
+    player.vy = JUMP_VELOCITY;
+    player.onGround = false;
+    player.coyoteTimer = 0;
+    player.jumpBufferTimer = 0;
+    jumped = true;
+  }
+
+  if (!player.onGround) {
+    player.vy -= GRAVITY * clampedDt;
+  }
+  player.y += player.vy * clampedDt;
+  if (player.y <= 0) {
+    if (!player.onGround && player.vy < -2) {
+      landed = true;
+    }
+    player.y = 0;
+    player.vy = 0;
+    player.onGround = true;
+  }
+
+  let nextX = player.x + player.vx * clampedDt;
+  let nextZ = player.z + player.vz * clampedDt;
+
+  const limitX = ARENA_HALF_X - PLAYER_RADIUS;
+  const limitZ = ARENA_HALF_Z - PLAYER_RADIUS;
+  nextX = Math.max(-limitX, Math.min(limitX, nextX));
+  nextZ = Math.max(-limitZ, Math.min(limitZ, nextZ));
+
+  for (const box of obstacles) {
+    const closestX = Math.max(box.minX, Math.min(nextX, box.maxX));
+    const closestZ = Math.max(box.minZ, Math.min(nextZ, box.maxZ));
+    const dx = nextX - closestX;
+    const dz = nextZ - closestZ;
+    const distSq = dx * dx + dz * dz;
+    if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
+      const dist = Math.sqrt(distSq);
+      if (dist > 0.0001) {
+        const push = PLAYER_RADIUS - dist;
+        nextX += (dx / dist) * push;
+        nextZ += (dz / dist) * push;
+      } else {
+        const penLeft = Math.abs(nextX - box.minX);
+        const penRight = Math.abs(box.maxX - nextX);
+        const penTop = Math.abs(nextZ - box.minZ);
+        const penBottom = Math.abs(box.maxZ - nextZ);
+        const m = Math.min(penLeft, penRight, penTop, penBottom);
+        if (m === penLeft) nextX = box.minX - PLAYER_RADIUS;
+        else if (m === penRight) nextX = box.maxX + PLAYER_RADIUS;
+        else if (m === penTop) nextZ = box.minZ - PLAYER_RADIUS;
+        else nextZ = box.maxZ + PLAYER_RADIUS;
+      }
+    }
+  }
+
+  player.x = nextX;
+  player.z = nextZ;
+
+  return {
+    jumped,
+    landed,
+    horizontalSpeed: Math.hypot(player.vx, player.vz),
+  };
+}
+
+// ============================================================
+// True Multi-Touch Pointer Tracker (3+ / 4+ Simultaneous Fingers)
+// ============================================================
+
+export interface MultiTouchState {
+  joyPointerId: number | null;
+  lookPointerId: number | null;
+  firePointers: Set<number>;
+  jumpPointers: Set<number>;
+  firePos: Map<number, { x: number; y: number }>;
+  lastTapByAction: Map<string, number>;
+}
+
+export function createMultiTouchState(): MultiTouchState {
+  return {
+    joyPointerId: null,
+    lookPointerId: null,
+    firePointers: new Set<number>(),
+    jumpPointers: new Set<number>(),
+    firePos: new Map<number, { x: number; y: number }>(),
+    lastTapByAction: new Map<string, number>(),
+  };
+}
+
+export function resetMultiTouchState(state: MultiTouchState): void {
+  state.joyPointerId = null;
+  state.lookPointerId = null;
+  state.firePointers.clear();
+  state.jumpPointers.clear();
+  state.firePos.clear();
+  state.lastTapByAction.clear();
+}
+
+export function claimJoystickPointer(state: MultiTouchState, pointerId: number): boolean {
+  if (state.joyPointerId !== null && state.joyPointerId !== pointerId) return false;
+  state.joyPointerId = pointerId;
+  return true;
+}
+
+export function releaseJoystickPointer(state: MultiTouchState, pointerId: number): boolean {
+  if (state.joyPointerId !== pointerId) return false;
+  state.joyPointerId = null;
+  return true;
+}
+
+export function claimLookPointer(state: MultiTouchState, pointerId: number): boolean {
+  if (state.lookPointerId !== null && state.lookPointerId !== pointerId) return false;
+  if (state.joyPointerId === pointerId) return false;
+  state.lookPointerId = pointerId;
+  return true;
+}
+
+export function releaseLookPointer(state: MultiTouchState, pointerId: number): boolean {
+  if (state.lookPointerId !== pointerId) return false;
+  state.lookPointerId = null;
+  return true;
+}
+
+export function pressFirePointer(
+  state: MultiTouchState,
+  pointerId: number,
+  x: number,
+  y: number,
+): boolean {
+  state.firePointers.add(pointerId);
+  state.firePos.set(pointerId, { x, y });
+  return true;
+}
+
+export function moveFirePointer(
+  state: MultiTouchState,
+  pointerId: number,
+  x: number,
+  y: number,
+): { dx: number; dy: number } | null {
+  const prev = state.firePos.get(pointerId);
+  if (!prev) return null;
+  const dx = x - prev.x;
+  const dy = y - prev.y;
+  state.firePos.set(pointerId, { x, y });
+  return { dx, dy };
+}
+
+export function releaseFirePointer(state: MultiTouchState, pointerId: number): boolean {
+  state.firePointers.delete(pointerId);
+  state.firePos.delete(pointerId);
+  return state.firePointers.size > 0;
+}
+
+export function pressJumpPointer(state: MultiTouchState, pointerId: number): boolean {
+  state.jumpPointers.add(pointerId);
+  return true;
+}
+
+export function releaseJumpPointer(state: MultiTouchState, pointerId: number): boolean {
+  state.jumpPointers.delete(pointerId);
+  return state.jumpPointers.size > 0;
+}
+
+/**
+ * Prevents double-activation if a browser fires a synthetic click right after pointerdown,
+ * while guaranteeing immediate 1-tap response even when 2+ other fingers are active.
+ */
+export function shouldAcceptInstantTap(
+  state: MultiTouchState,
+  actionKey: string,
+  nowMs: number,
+  minIntervalMs = 60,
+): boolean {
+  const prev = state.lastTapByAction.get(actionKey) ?? -Infinity;
+  if (nowMs - prev < minIntervalMs) return false;
+  state.lastTapByAction.set(actionKey, nowMs);
+  return true;
+}
+
+// ============================================================
+// Independent Audio Volume Mix (Sound Effects vs. Music)
+// ============================================================
+
+export interface AudioMixSettings {
+  sfxVolume: number;
+  musicVolume: number;
+  muted: boolean;
+}
+
+export const DEFAULT_AUDIO_MIX: AudioMixSettings = {
+  sfxVolume: 0.85,
+  musicVolume: 0.45,
+  muted: false,
+};
+
+function clampUnit(value: unknown, fallback: number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(1, n));
+}
+
+export function clampAudioMix(partial?: Partial<AudioMixSettings> | null): AudioMixSettings {
+  return {
+    sfxVolume: clampUnit(partial?.sfxVolume, DEFAULT_AUDIO_MIX.sfxVolume),
+    musicVolume: clampUnit(partial?.musicVolume, DEFAULT_AUDIO_MIX.musicVolume),
+    muted: typeof partial?.muted === 'boolean' ? partial.muted : DEFAULT_AUDIO_MIX.muted,
+  };
+}
+
+export function computeEffectiveBusGain(volume: number, muted: boolean): number {
+  if (muted) return 0;
+  const clamped = clampUnit(volume, 0);
+  if (clamped <= 0) return 0;
+  return Math.pow(clamped, 1.35);
+}
+
+// ============================================================
+// Tactical Minimap Radar Projection (Heading-Up, Player-Centered)
+// ============================================================
+
+export const MINIMAP_RADAR_RANGE = 28; // Meters covered from center to radar edge
+
+export interface MinimapProjectedPoint {
+  x: number; // -1 (left) .. +1 (right)
+  y: number; // -1 (ahead/up) .. +1 (behind/down)
+  distance: number;
+  clamped: boolean;
+}
+
+export interface MinimapZombieBlip {
+  id: string;
+  archetype: ZombieArchetype;
+  x: number;
+  y: number;
+  distance: number;
+  clamped: boolean;
+}
+
+export interface MinimapPickupBlip {
+  id: number;
+  type: DropType;
+  x: number;
+  y: number;
+  clamped: boolean;
+}
+
+export interface MinimapRemotePlayerBlip {
+  id: string;
+  team: 'red' | 'blue';
+  x: number;
+  y: number;
+  distance: number;
+  clamped: boolean;
+}
+
+export interface MinimapSnapshot {
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  radarRange: number;
+  northX: number;
+  northY: number;
+  zombies: MinimapZombieBlip[];
+  pickups: MinimapPickupBlip[];
+  remotePlayers: MinimapRemotePlayerBlip[];
+}
+
+export const INITIAL_MINIMAP_SNAPSHOT: MinimapSnapshot = {
+  playerX: 0,
+  playerZ: 31,
+  playerYaw: 0,
+  radarRange: MINIMAP_RADAR_RANGE,
+  northX: 0,
+  northY: -1,
+  zombies: [],
+  pickups: [],
+  remotePlayers: [],
+};
+
+/**
+ * Projects a world (targetX, targetZ) position into player-relative heading-up
+ * normalized minimap coordinates in [-1, 1], where -y is straight ahead and +x is right.
+ */
+export function projectToMinimap(
+  playerX: number,
+  playerZ: number,
+  playerYaw: number,
+  targetX: number,
+  targetZ: number,
+  radarRange = MINIMAP_RADAR_RANGE,
+): MinimapProjectedPoint {
+  const safeRange = Math.max(1, radarRange);
+  const dx = targetX - playerX;
+  const dz = targetZ - playerZ;
+  const distance = Math.hypot(dx, dz);
+
+  // Matches stepPlayerMovement basis:
+  // forward = (-sin(yaw), -cos(yaw)), right = (cos(yaw), -sin(yaw))
+  const sinY = Math.sin(playerYaw);
+  const cosY = Math.cos(playerYaw);
+  const localRight = dx * cosY - dz * sinY;
+  const localForward = -dx * sinY - dz * cosY;
+
+  let nx = localRight / safeRange;
+  let ny = -localForward / safeRange;
+  const normDist = Math.hypot(nx, ny);
+  const clamped = normDist > 1;
+  if (clamped && normDist > 0.0001) {
+    nx /= normDist;
+    ny /= normDist;
+  }
+
+  return {
+    x: Number(nx.toFixed(4)),
+    y: Number(ny.toFixed(4)),
+    distance: Number(distance.toFixed(2)),
+    clamped,
+  };
+}
+
+export function buildMinimapState(
+  player: Pick<PlayerKinematics, 'x' | 'z' | 'yaw'>,
+  zombies: ReadonlyArray<Pick<ZombieLogicState, 'id' | 'archetype' | 'x' | 'z' | 'dead'>>,
+  pickups: ReadonlyArray<{ id: number; type: DropType; x: number; z: number }>,
+  radarRange = MINIMAP_RADAR_RANGE,
+  remotePlayers: ReadonlyArray<{ id: string; team: 'red' | 'blue'; x: number; z: number; alive: boolean }> = [],
+): MinimapSnapshot {
+  const north = projectToMinimap(player.x, player.z, player.yaw, player.x, player.z - radarRange, radarRange);
+
+  const zombieBlips: MinimapZombieBlip[] = [];
+  for (const z of zombies) {
+    if (z.dead) continue;
+    const p = projectToMinimap(player.x, player.z, player.yaw, z.x, z.z, radarRange);
+    zombieBlips.push({
+      id: z.id,
+      archetype: z.archetype,
+      x: p.x,
+      y: p.y,
+      distance: p.distance,
+      clamped: p.clamped,
+    });
+  }
+
+  const pickupBlips: MinimapPickupBlip[] = [];
+  for (const item of pickups) {
+    const p = projectToMinimap(player.x, player.z, player.yaw, item.x, item.z, radarRange);
+    pickupBlips.push({
+      id: item.id,
+      type: item.type,
+      x: p.x,
+      y: p.y,
+      clamped: p.clamped,
+    });
+  }
+
+  const remoteBlips: MinimapRemotePlayerBlip[] = [];
+  for (const rp of remotePlayers) {
+    if (!rp.alive) continue;
+    const p = projectToMinimap(player.x, player.z, player.yaw, rp.x, rp.z, radarRange);
+    remoteBlips.push({
+      id: rp.id,
+      team: rp.team,
+      x: p.x,
+      y: p.y,
+      distance: p.distance,
+      clamped: p.clamped,
+    });
+  }
+
+  return {
+    playerX: Number(player.x.toFixed(2)),
+    playerZ: Number(player.z.toFixed(2)),
+    playerYaw: player.yaw,
+    radarRange,
+    northX: north.x,
+    northY: north.y,
+    zombies: zombieBlips,
+    pickups: pickupBlips,
+    remotePlayers: remoteBlips,
+  };
+}
+
+// ============================================================
+// Top-Center Tactical Compass Strip Helpers (0° = North / -Z)
+// ============================================================
+
+export interface CompassTick {
+  deg: number;
+  label: string;
+  isCardinal: boolean;
+  offsetDeg: number; // Relative to player heading (-halfSpan .. +halfSpan)
+}
+
+const COMPASS_LABELS: Record<number, { label: string; isCardinal: boolean }> = {
+  0: { label: 'N', isCardinal: true },
+  45: { label: 'NE', isCardinal: true },
+  90: { label: 'E', isCardinal: true },
+  135: { label: 'SE', isCardinal: true },
+  180: { label: 'S', isCardinal: true },
+  225: { label: 'SW', isCardinal: true },
+  270: { label: 'W', isCardinal: true },
+  315: { label: 'NW', isCardinal: true },
+};
+
+/**
+ * Converts Three.js player yaw (where yaw = 0 faces North / -Z, turning right decreases yaw)
+ * into a clockwise compass bearing in [0, 360).
+ */
+export function computeCompassHeadingDeg(yaw: number): number {
+  if (!Number.isFinite(yaw)) return 0;
+  const raw = ((-yaw * 180) / Math.PI) % 360;
+  const normalized = raw < 0 ? raw + 360 : raw;
+  return normalized === 0 ? 0 : normalized;
+}
+
+/**
+ * Returns visible 15-degree compass ticks within [-halfSpanDeg, +halfSpanDeg] of headingDeg.
+ */
+export function getCompassWindowTicks(headingDeg: number, halfSpanDeg = 75): CompassTick[] {
+  const norm = ((headingDeg % 360) + 360) % 360;
+  const ticks: CompassTick[] = [];
+  for (let deg = 0; deg < 360; deg += 15) {
+    let diff = deg - norm;
+    if (diff > 180) diff -= 360;
+    if (diff < -180) diff += 360;
+    if (Math.abs(diff) <= halfSpanDeg) {
+      const meta = COMPASS_LABELS[deg];
+      ticks.push({
+        deg,
+        label: meta ? meta.label : String(deg),
+        isCardinal: meta ? meta.isCardinal : false,
+        offsetDeg: Number(diff.toFixed(2)),
+      });
+    }
+  }
+  ticks.sort((a, b) => a.offsetDeg - b.offsetDeg);
+  return ticks;
+}
+
+// ============================================================
+// Always-On Adaptive FPS Booster (Zero-Lag Resolution & Quality)
+// ============================================================
+
+export interface FpsBoosterState {
+  alwaysOn: true;
+  avgFrameMs: number;
+  pixelRatio: number;
+  minPixelRatio: number;
+  maxPixelRatio: number;
+  particleScale: number; // 0.45..1.0 multiplier on burst particle counts
+  shadowsEnabled: boolean;
+  cooldownSec: number;
+}
+
+export function createFpsBoosterState(
+  devicePixelRatio: number,
+  isSoftwareGl: boolean,
+): FpsBoosterState {
+  const safeDpr = Number.isFinite(devicePixelRatio) ? devicePixelRatio : 1;
+  // Cap peak pixelRatio at 1.5 so high-DPI phones stay sharp without 3x GPU fill-rate lag
+  const maxPixelRatio = isSoftwareGl ? 1.0 : Math.max(1.0, Math.min(safeDpr, 1.5));
+  const minPixelRatio = isSoftwareGl ? 0.8 : 0.68;
+  return {
+    alwaysOn: true,
+    avgFrameMs: 16.67,
+    pixelRatio: maxPixelRatio,
+    minPixelRatio,
+    maxPixelRatio,
+    particleScale: 1.0,
+    shadowsEnabled: !isSoftwareGl,
+    cooldownSec: 0,
+  };
+}
+
+/**
+ * Continuously adjusts render pixel ratio and particle density to keep gameplay silky-smooth
+ * without sudden stutter or manual user intervention.
+ */
+export function stepFpsBooster(
+  state: FpsBoosterState,
+  frameMs: number,
+  isSoftwareGl: boolean,
+): { pixelRatioChanged: boolean; shadowsChanged: boolean } {
+  if (isSoftwareGl || !Number.isFinite(frameMs) || frameMs <= 0) {
+    return { pixelRatioChanged: false, shadowsChanged: false };
+  }
+  const clampedMs = Math.min(120, Math.max(4, frameMs));
+  state.avgFrameMs = state.avgFrameMs * 0.9 + clampedMs * 0.1;
+  state.cooldownSec = Math.max(0, state.cooldownSec - clampedMs / 1000);
+
+  if (state.cooldownSec > 0) {
+    return { pixelRatioChanged: false, shadowsChanged: false };
+  }
+
+  let pixelRatioChanged = false;
+  let shadowsChanged = false;
+
+  // Frame time rising above 21ms (< ~47 FPS): step down pixel ratio & particle density smoothly
+  if (state.avgFrameMs > 21) {
+    const nextPr = Number(Math.max(state.minPixelRatio, state.pixelRatio - 0.12).toFixed(2));
+    if (nextPr !== state.pixelRatio) {
+      state.pixelRatio = nextPr;
+      pixelRatioChanged = true;
+    }
+    state.particleScale = Number(Math.max(0.45, state.particleScale - 0.18).toFixed(2));
+    if (state.avgFrameMs > 30 && state.shadowsEnabled) {
+      state.shadowsEnabled = false;
+      shadowsChanged = true;
+    }
+    state.cooldownSec = 0.75;
+  } else if (state.avgFrameMs < 15.2) {
+    // Plenty of GPU headroom (>= ~65 FPS): restore sharpness gradually
+    const nextPr = Number(Math.min(state.maxPixelRatio, state.pixelRatio + 0.08).toFixed(2));
+    if (nextPr !== state.pixelRatio) {
+      state.pixelRatio = nextPr;
+      pixelRatioChanged = true;
+    }
+    state.particleScale = Number(Math.min(1.0, state.particleScale + 0.15).toFixed(2));
+    if (!state.shadowsEnabled && state.avgFrameMs < 13.5 && state.pixelRatio >= 1.0) {
+      state.shadowsEnabled = true;
+      shadowsChanged = true;
+    }
+    state.cooldownSec = 1.6;
+  }
+
+  return { pixelRatioChanged, shadowsChanged };
+}
+
+// ============================================================
+// BGMI-Style Frag Grenade Physics & Splash Damage
+// ============================================================
+
+export const INITIAL_GRENADES = 3;
+export const MAX_GRENADES = 5;
+export const GRENADE_FUSE_SECONDS = 2.4;
+export const GRENADE_BLAST_RADIUS = 8.5;
+export const GRENADE_MAX_DAMAGE = 170;
+export const GRENADE_GRAVITY = 19.5;
+export const GRENADE_THROW_SPEED = 18.5;
+
+export interface GrenadeLogicState {
+  id: string;
+  ownerId: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  fuseRemaining: number;
+  exploded: boolean;
+}
+
+export function createThrownGrenade(
+  id: string,
+  ownerId: string,
+  originX: number,
+  originY: number,
+  originZ: number,
+  yaw: number,
+  pitch: number,
+): GrenadeLogicState {
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+
+  // Forward unit vector matching Three.js YXZ camera look direction
+  const dirX = -sinY * cosP;
+  const dirY = sinP;
+  const dirZ = -cosY * cosP;
+
+  return {
+    id,
+    ownerId,
+    x: originX + dirX * 0.55,
+    y: Math.max(0.3, originY + dirY * 0.45),
+    z: originZ + dirZ * 0.55,
+    vx: dirX * GRENADE_THROW_SPEED,
+    vy: dirY * GRENADE_THROW_SPEED + 4.2,
+    vz: dirZ * GRENADE_THROW_SPEED,
+    fuseRemaining: GRENADE_FUSE_SECONDS,
+    exploded: false,
+  };
+}
+
+export function computeGrenadeSplashDamage(
+  distance: number,
+  maxDamage = GRENADE_MAX_DAMAGE,
+  blastRadius = GRENADE_BLAST_RADIUS,
+): number {
+  if (distance >= blastRadius) return 0;
+  const falloff = 1 - Math.max(0, distance) / blastRadius;
+  return Math.round(maxDamage * (0.28 + 0.72 * falloff * falloff));
+}
+
+export function stepGrenadePhysics(
+  g: GrenadeLogicState,
+  obstacles: readonly BoxObstacle[],
+  dt: number,
+): { bounced: boolean; explodedNow: boolean } {
+  if (g.exploded) return { bounced: false, explodedNow: false };
+  const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+  let bounced = false;
+
+  g.vy -= GRENADE_GRAVITY * clampedDt;
+  let nextX = g.x + g.vx * clampedDt;
+  let nextY = g.y + g.vy * clampedDt;
+  let nextZ = g.z + g.vz * clampedDt;
+
+  // Floor bounce with rolling friction
+  if (nextY < 0.14) {
+    nextY = 0.14;
+    if (Math.abs(g.vy) > 1.4) {
+      g.vy = -g.vy * 0.44;
+      bounced = true;
+    } else {
+      g.vy = 0;
+    }
+    g.vx *= 0.76;
+    g.vz *= 0.76;
+  }
+
+  // Arena perimeter walls
+  const limitX = ARENA_HALF_X - 0.25;
+  const limitZ = ARENA_HALF_Z - 0.25;
+  if (nextX < -limitX || nextX > limitX) {
+    nextX = Math.max(-limitX, Math.min(limitX, nextX));
+    g.vx = -g.vx * 0.52;
+    bounced = true;
+  }
+  if (nextZ < -limitZ || nextZ > limitZ) {
+    nextZ = Math.max(-limitZ, Math.min(limitZ, nextZ));
+    g.vz = -g.vz * 0.52;
+    bounced = true;
+  }
+
+  // Bounce off solid TDM walls, crates & containers when below obstacle roof height
+  if (nextY < 2.6) {
+    const r = 0.18;
+    for (const box of obstacles) {
+      const cx = Math.max(box.minX, Math.min(nextX, box.maxX));
+      const cz = Math.max(box.minZ, Math.min(nextZ, box.maxZ));
+      const dx = nextX - cx;
+      const dz = nextZ - cz;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < r * r) {
+        if (Math.abs(dx) >= Math.abs(dz)) {
+          g.vx = -g.vx * 0.48;
+          nextX = g.x;
+        } else {
+          g.vz = -g.vz * 0.48;
+          nextZ = g.z;
+        }
+        bounced = true;
+        break;
+      }
+    }
+  }
+
+  g.x = nextX;
+  g.y = nextY;
+  g.z = nextZ;
+
+  g.fuseRemaining = Math.max(0, g.fuseRemaining - clampedDt);
+  if (g.fuseRemaining <= 0) {
+    g.exploded = true;
+    return { bounced, explodedNow: true };
+  }
+  return { bounced, explodedNow: false };
+}
+
+// ============================================================
+// BGMI-Style Medkit Channel Heal System
+// ============================================================
+
+export const INITIAL_MEDKITS = 2;
+export const MAX_MEDKITS = 4;
+export const MEDKIT_USE_DURATION = 3.0;
+export const MEDKIT_HEAL_AMOUNT = 60;
+
+export interface MedkitState {
+  count: number;
+  active: boolean;
+  timer: number;
+  duration: number;
+}
+
+export function createInitialMedkitState(count = INITIAL_MEDKITS): MedkitState {
+  return {
+    count: Math.max(0, Math.min(MAX_MEDKITS, Math.floor(count))),
+    active: false,
+    timer: 0,
+    duration: MEDKIT_USE_DURATION,
+  };
+}
+
+export function startMedkitHeal(
+  state: MedkitState,
+  currentHp: number,
+  maxHp = PLAYER_MAX_HP,
+): boolean {
+  if (state.active || state.count <= 0 || currentHp <= 0 || currentHp >= maxHp) {
+    return false;
+  }
+  state.active = true;
+  state.timer = state.duration;
+  return true;
+}
+
+export function cancelMedkitHeal(state: MedkitState): void {
+  state.active = false;
+  state.timer = 0;
+}
+
+export function stepMedkitHeal(
+  state: MedkitState,
+  currentHp: number,
+  dt: number,
+  maxHp = PLAYER_MAX_HP,
+): { completed: boolean; nextHp: number; healed: number; progress: number } {
+  if (!state.active) {
+    return { completed: false, nextHp: currentHp, healed: 0, progress: 0 };
+  }
+  const clampedDt = Math.min(Math.max(dt, 0), 0.15);
+  state.timer = Math.max(0, state.timer - clampedDt);
+  if (state.timer <= 0) {
+    state.active = false;
+    state.count = Math.max(0, state.count - 1);
+    const healRes = applyPlayerHeal(currentHp, MEDKIT_HEAL_AMOUNT, maxHp);
+    return {
+      completed: true,
+      nextHp: healRes.hp,
+      healed: healRes.healed,
+      progress: 1,
+    };
+  }
+  return {
+    completed: false,
+    nextHp: currentHp,
+    healed: 0,
+    progress: Number((1 - state.timer / Math.max(0.01, state.duration)).toFixed(3)),
+  };
+}
+
+// ============================================================
+// Online Multiplayer Input Sanitization (Shared Client + Server)
+// ============================================================
+
+export function sanitizePlayerName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Operative';
+  const cleaned = raw.replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 16);
+  return cleaned.length > 0 ? cleaned : 'Operative';
+}
+
+export function sanitizeRoomCode(raw: unknown): string {
+  if (typeof raw !== 'string') return 'GLOBAL-TDM';
+  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  return cleaned.length >= 3 ? cleaned : 'GLOBAL-TDM';
+}
+
+// ============================================================
+// BGMI-Style Lobby Armory Outfits & Persistent Career Rank System
+// ============================================================
+
+export type OutfitId = 'urban_ops' | 'desert_storm' | 'crimson_guard' | 'cobalt_strike';
+export type LobbyModeId = 'multiplayer' | 'solo';
+
+export interface OutfitPreset {
+  id: OutfitId;
+  name: string;
+  subtitle: string;
+  helmetHex: number;
+  armorHex: number;
+  uniformHex: number;
+  accentHex: number;
+  visorHex: number;
+  swatchColor: string;
+}
+
+export const OUTFIT_PRESETS: readonly OutfitPreset[] = [
+  {
+    id: 'urban_ops',
+    name: 'Shadow Commando',
+    subtitle: 'Level 3 Spetsnaz · Matte Graphite',
+    helmetHex: 0x1e242b,
+    armorHex: 0x2a313a,
+    uniformHex: 0x3b444f,
+    accentHex: 0xf59e0b,
+    visorHex: 0x38bdf8,
+    swatchColor: '#f59e0b',
+  },
+  {
+    id: 'desert_storm',
+    name: 'Desert Ranger',
+    subtitle: 'Arid Camo · Khaki Plate Carrier',
+    helmetHex: 0x5c5343,
+    armorHex: 0x7a6b52,
+    uniformHex: 0x9b8969,
+    accentHex: 0xd97706,
+    visorHex: 0xfbbf24,
+    swatchColor: '#c29a5b',
+  },
+  {
+    id: 'crimson_guard',
+    name: 'Crimson Spec-Ops',
+    subtitle: 'Red Squad Elite · Carbon Armor',
+    helmetHex: 0x261a1c,
+    armorHex: 0x382024,
+    uniformHex: 0x5c2328,
+    accentHex: 0xef4444,
+    visorHex: 0xf87171,
+    swatchColor: '#ef4444',
+  },
+  {
+    id: 'cobalt_strike',
+    name: 'Cobalt Vanguard',
+    subtitle: 'Blue Squad Elite · Titanium Trim',
+    helmetHex: 0x172336,
+    armorHex: 0x1e304a,
+    uniformHex: 0x26436b,
+    accentHex: 0x3b82f6,
+    visorHex: 0x60a5fa,
+    swatchColor: '#3b82f6',
+  },
+] as const;
+
+export function getOutfitPreset(id: string | undefined): OutfitPreset {
+  return OUTFIT_PRESETS.find((o) => o.id === id) ?? OUTFIT_PRESETS[0];
+}
+
+export type LobbyCharacterId = 'soldier_glb' | 'diesel_fbx';
+
+export interface LobbyCharacterPreset {
+  id: LobbyCharacterId;
+  name: string;
+  subtitle: string;
+  modelUrl: string;
+  format: 'glb' | 'fbx';
+  badge: string;
+}
+
+export const LOBBY_CHARACTERS: readonly LobbyCharacterPreset[] = [
+  {
+    id: 'soldier_glb',
+    name: 'Tactical Soldier',
+    subtitle: '3rd_person_model.glb · Textured Spec-Ops Rig',
+    modelUrl: '/assets/models/characters/3rd_person_model.glb',
+    format: 'glb',
+    badge: 'GLB',
+  },
+  {
+    id: 'diesel_fbx',
+    name: 'Diesel',
+    subtitle: 'Diesel.fbx · Heavy Mixamo Operative',
+    modelUrl: '/assets/models/characters/Diesel.fbx',
+    format: 'fbx',
+    badge: 'FBX',
+  },
+] as const;
+
+export function getLobbyCharacterPreset(id: string | undefined): LobbyCharacterPreset {
+  return LOBBY_CHARACTERS.find((c) => c.id === id) ?? LOBBY_CHARACTERS[0];
+}
+
+export interface CareerProfile {
+  callsign: string;
+  totalKills: number;
+  totalHeadshots: number;
+  bestWave: number;
+  matchesPlayed: number;
+  characterId: LobbyCharacterId;
+  outfitId: OutfitId;
+  primaryWeapon: WeaponId;
+}
+
+export const DEFAULT_CAREER_PROFILE: CareerProfile = {
+  callsign: 'Operative',
+  totalKills: 0,
+  totalHeadshots: 0,
+  bestWave: 1,
+  matchesPlayed: 0,
+  characterId: 'soldier_glb',
+  outfitId: 'urban_ops',
+  primaryWeapon: 'kriss',
+};
+
+export function clampCareerProfile(raw: Partial<CareerProfile> | null | undefined): CareerProfile {
+  if (!raw) return { ...DEFAULT_CAREER_PROFILE };
+  const validWeapon =
+    raw.primaryWeapon === 'mk_23' || raw.primaryWeapon === 'glock_17' || raw.primaryWeapon === 'kriss'
+      ? raw.primaryWeapon
+      : DEFAULT_CAREER_PROFILE.primaryWeapon;
+  const outfit = getOutfitPreset(raw.outfitId).id;
+  const character = getLobbyCharacterPreset(raw.characterId).id;
+  return {
+    callsign: sanitizePlayerName(raw.callsign ?? DEFAULT_CAREER_PROFILE.callsign),
+    totalKills: Math.max(0, Math.floor(Number(raw.totalKills) || 0)),
+    totalHeadshots: Math.max(0, Math.floor(Number(raw.totalHeadshots) || 0)),
+    bestWave: Math.max(1, Math.floor(Number(raw.bestWave) || 1)),
+    matchesPlayed: Math.max(0, Math.floor(Number(raw.matchesPlayed) || 0)),
+    characterId: character,
+    outfitId: outfit,
+    primaryWeapon: validWeapon,
+  };
+}
+
+export interface RankTierInfo {
+  tierName: string;
+  tierColor: string;
+  level: number;
+  xp: number;
+  nextLevelXp: number;
+  levelProgress: number;
+}
+
+const RANK_TIERS: ReadonlyArray<{ minXp: number; name: string; color: string }> = [
+  { minXp: 0, name: 'Bronze', color: '#cd7f32' },
+  { minXp: 350, name: 'Silver', color: '#cbd5e1' },
+  { minXp: 900, name: 'Gold', color: '#facc15' },
+  { minXp: 1800, name: 'Platinum', color: '#38bdf8' },
+  { minXp: 3200, name: 'Diamond', color: '#818cf8' },
+  { minXp: 5200, name: 'Crown', color: '#f472b6' },
+  { minXp: 8000, name: 'Ace', color: '#fb923c' },
+  { minXp: 12000, name: 'Conqueror', color: '#ef4444' },
+];
+
+export function computeRankTier(profile: CareerProfile): RankTierInfo {
+  const xp = Math.max(
+    0,
+    profile.totalKills * 25 +
+      profile.totalHeadshots * 15 +
+      Math.max(0, profile.bestWave - 1) * 120 +
+      profile.matchesPlayed * 50,
+  );
+  const xpPerLevel = 250;
+  const level = Math.floor(xp / xpPerLevel) + 1;
+  const currentLevelBase = (level - 1) * xpPerLevel;
+  const nextLevelXp = level * xpPerLevel;
+  const levelProgress = Number(((xp - currentLevelBase) / xpPerLevel).toFixed(3));
+
+  let tier = RANK_TIERS[0];
+  for (const candidate of RANK_TIERS) {
+    if (xp >= candidate.minXp) tier = candidate;
+  }
+
+  return {
+    tierName: tier.name,
+    tierColor: tier.color,
+    level,
+    xp,
+    nextLevelXp,
+    levelProgress,
+  };
+}
+
+export function recordCareerMatchDelta(
+  profile: CareerProfile,
+  delta: { killsAdded: number; headshotsAdded: number; waveReached: number; matchStarted?: boolean },
+): CareerProfile {
+  return {
+    ...profile,
+    totalKills: profile.totalKills + Math.max(0, Math.floor(delta.killsAdded)),
+    totalHeadshots: profile.totalHeadshots + Math.max(0, Math.floor(delta.headshotsAdded)),
+    bestWave: Math.max(profile.bestWave, Math.max(1, Math.floor(delta.waveReached))),
+    matchesPlayed: profile.matchesPlayed + (delta.matchStarted ? 1 : 0),
+  };
+}
+
+
+
+
+
