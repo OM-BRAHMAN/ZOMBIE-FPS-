@@ -1,0 +1,9 @@
+node_modules/
+dev-dist/
+.aistudio/
+.playwright-cli/
+Project/.godot/
+Project/.import/
+*.zip
+*.log
+.DS_Store
