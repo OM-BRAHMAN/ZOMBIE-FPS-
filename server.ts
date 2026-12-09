@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 
@@ -237,9 +240,20 @@ function removePlayerFromRoom(roomCode: string, playerId: string): void {
 
 function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
   const wss = new WebSocketServer({
-    server: httpServer,
-    path: '/ws/game',
+    noServer: true,
     maxPayload: 8192,
+  });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const reqUrl = request.url ?? '/';
+    const pathname = reqUrl.split('?')[0];
+    if (pathname === '/ws/game') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    } else {
+      socket.destroy();
+    }
   });
 
   // Heartbeat interval to purge disconnected mobile sockets cleanly
@@ -557,24 +571,264 @@ async function startServer(): Promise<void> {
 
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-  // Direct download route for the migrated Godot 4 Android-ready project ZIP
-  app.get('/api/download/godot4-zip', (_req, res) => {
-    const zipPath = path.resolve(__dirname, 'ZOMBIE-FPS-Godot4-Android.zip');
-    res.download(zipPath, 'ZOMBIE-FPS-Godot4-Android.zip', (err) => {
-      if (err && !res.headersSent) {
-        res.status(404).json({ error: 'ZIP archive not found' });
+  const CRC_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
       }
-    });
+      tbl[i] = c >>> 0;
+    }
+    return tbl;
+  })();
+
+  function crc32(buf: Buffer): number {
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      crc = CRC_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function writeZipArchive(
+    targetPath: string,
+    entries: Array<{ name: string; data: Buffer }>,
+  ): void {
+    const precompressedExts = new Set(['.png', '.jpg', '.jpeg', '.webp', '.ogg', '.mp3', '.woff2', '.zip']);
+    const localChunks: Buffer[] = [];
+    const centralChunks: Buffer[] = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+      const nameBuf = Buffer.from(entry.name.replace(/\\/g, '/'), 'utf8');
+      const raw = entry.data;
+      const ext = path.extname(entry.name).toLowerCase();
+      const shouldCompress = !precompressedExts.has(ext) && raw.length > 64;
+      const payload = shouldCompress ? zlib.deflateRawSync(raw, { level: 6 }) : raw;
+      const method = shouldCompress ? 8 : 0;
+      const checksum = crc32(raw);
+
+      const localHeader = Buffer.alloc(30);
+      localHeader.writeUInt32LE(0x04034b50, 0);
+      localHeader.writeUInt16LE(20, 4);
+      localHeader.writeUInt16LE(0x0800, 6);
+      localHeader.writeUInt16LE(method, 8);
+      localHeader.writeUInt16LE(0, 10);
+      localHeader.writeUInt16LE(0, 12);
+      localHeader.writeUInt32LE(checksum, 14);
+      localHeader.writeUInt32LE(payload.length, 18);
+      localHeader.writeUInt32LE(raw.length, 22);
+      localHeader.writeUInt16LE(nameBuf.length, 26);
+      localHeader.writeUInt16LE(0, 28);
+
+      localChunks.push(localHeader, nameBuf, payload);
+
+      const centralHeader = Buffer.alloc(46);
+      centralHeader.writeUInt32LE(0x02014b50, 0);
+      centralHeader.writeUInt16LE(20, 4);
+      centralHeader.writeUInt16LE(20, 6);
+      centralHeader.writeUInt16LE(0x0800, 8);
+      centralHeader.writeUInt16LE(method, 10);
+      centralHeader.writeUInt16LE(0, 12);
+      centralHeader.writeUInt16LE(0, 14);
+      centralHeader.writeUInt32LE(checksum, 16);
+      centralHeader.writeUInt32LE(payload.length, 20);
+      centralHeader.writeUInt32LE(raw.length, 24);
+      centralHeader.writeUInt16LE(nameBuf.length, 28);
+      centralHeader.writeUInt16LE(0, 30);
+      centralHeader.writeUInt16LE(0, 32);
+      centralHeader.writeUInt16LE(0, 34);
+      centralHeader.writeUInt16LE(0, 36);
+      centralHeader.writeUInt32LE(0, 38);
+      centralHeader.writeUInt32LE(offset, 42);
+
+      centralChunks.push(centralHeader, nameBuf);
+      offset += localHeader.length + nameBuf.length + payload.length;
+    }
+
+    const centralBuf = Buffer.concat(centralChunks);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+
+    const tmpPath = `${targetPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, Buffer.concat([...localChunks, centralBuf, eocd]));
+    fs.renameSync(tmpPath, targetPath);
+  }
+
+  function collectDirEntries(
+    baseDir: string,
+    zipPrefix: string,
+    skipDirs: Set<string>,
+  ): Array<{ name: string; data: Buffer }> {
+    const result: Array<{ name: string; data: Buffer }> = [];
+    if (!fs.existsSync(baseDir)) return result;
+
+    const walk = (dir: string) => {
+      for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (item.isDirectory()) {
+          if (skipDirs.has(item.name)) continue;
+          walk(path.join(dir, item.name));
+        } else if (item.isFile()) {
+          if (item.name.endsWith('.zip') || item.name.endsWith('.mp4')) continue;
+          const full = path.join(dir, item.name);
+          const rel = path.relative(baseDir, full).replace(/\\/g, '/');
+          result.push({ name: `${zipPrefix}/${rel}`, data: fs.readFileSync(full) });
+        }
+      }
+    };
+    walk(baseDir);
+    return result;
+  }
+
+  // On-demand Godot 4.7 Full Game (Zombie + Online TDM + UI) Android-ready ZIP (built into OS tmpdir, zero workspace bloat)
+  app.get('/api/download/godot4-zip', (_req, res) => {
+    try {
+      const zipPath = path.join(os.tmpdir(), 'MOBILE-INDIA-Godot4.7-Full-Android.zip');
+      if (!fs.existsSync(zipPath)) {
+        const projectDir = path.resolve(__dirname, 'Project');
+        const entries = collectDirEntries(projectDir, 'MOBILE-INDIA-Godot4.7', new Set(['.import', '.godot']));
+        if (entries.length === 0) {
+          res.status(404).json({ error: 'Godot 4.7 project directory not found' });
+          return;
+        }
+        writeZipArchive(zipPath, entries);
+      }
+      res.download(zipPath, 'MOBILE-INDIA-Godot4.7-Full-Android.zip');
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to prepare Godot 4.7 ZIP archive' });
+      }
+    }
   });
 
-  // Direct download route for the MOBILE INDIA exact preview game Android APK Builder ZIP
+  // On-demand MOBILE INDIA exact preview game Android APK Builder ZIP (Capacitor + GitHub Actions)
   app.get('/api/download/mobile-india-apk-zip', (_req, res) => {
-    const zipPath = path.resolve(__dirname, 'MOBILE-INDIA-Android-APK-Builder.zip');
-    res.download(zipPath, 'MOBILE-INDIA-Android-APK-Builder.zip', (err) => {
-      if (err && !res.headersSent) {
-        res.status(404).json({ error: 'APK Builder ZIP archive not found' });
+    try {
+      const zipPath = path.join(os.tmpdir(), 'MOBILE-INDIA-Android-APK-Builder.zip');
+      if (!fs.existsSync(zipPath)) {
+        const distDir = path.resolve(__dirname, 'dist');
+        const prefix = 'MOBILE-INDIA-Android-APK';
+        const pkgJson = JSON.stringify(
+          {
+            name: 'mobile-india-android-apk',
+            version: '1.0.0',
+            private: true,
+            description: 'MOBILE INDIA by OM GAMES — Standalone Android APK Wrapper (Capacitor)',
+            scripts: {
+              'android:init': 'npx cap add android && npx cap sync android',
+              'android:sync': 'npx cap sync android',
+              'android:open': 'npx cap open android',
+            },
+            dependencies: {
+              '@capacitor/core': '^6.1.2',
+              '@capacitor/android': '^6.1.2',
+            },
+            devDependencies: {
+              '@capacitor/cli': '^6.1.2',
+            },
+          },
+          null,
+          2,
+        );
+        const capConfig = JSON.stringify(
+          {
+            appId: 'com.omgames.mobileindia',
+            appName: 'MOBILE INDIA',
+            webDir: 'www',
+            server: { androidScheme: 'https' },
+            android: {
+              backgroundColor: '#06080d',
+              allowMixedContent: true,
+              captureInput: true,
+              webContentsDebuggingEnabled: false,
+            },
+          },
+          null,
+          2,
+        );
+        const ghWorkflow = [
+          'name: Build MOBILE INDIA Android APK',
+          '',
+          'on:',
+          '  workflow_dispatch:',
+          '  push:',
+          '    branches: [ main, master ]',
+          '',
+          'jobs:',
+          '  build-apk:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: actions/checkout@v4',
+          '      - uses: actions/setup-node@v4',
+          '        with:',
+          "          node-version: '20'",
+          '      - uses: actions/setup-java@v4',
+          '        with:',
+          "          distribution: 'temurin'",
+          "          java-version: '17'",
+          '      - run: npm install',
+          '      - run: |',
+          '          if [ ! -d "android" ]; then npx cap add android; fi',
+          '          npx cap sync android',
+          '      - name: Enforce Fullscreen Landscape & Hardware WebGL',
+          '        run: |',
+          '          python3 -c \'import pathlib,re; m=pathlib.Path("android/app/src/main/AndroidManifest.xml"); t=m.read_text(); t=t.replace("<application","<application android:hardwareAccelerated=\\"true\\"",1) if "hardwareAccelerated" not in t else t; t=re.sub(r"android:screenOrientation=\\"[^\\"]*\\"","android:screenOrientation=\\"sensorLandscape\\"",t) if "screenOrientation" in t else t.replace("<activity","<activity android:screenOrientation=\\"sensorLandscape\\"",1); m.write_text(t)\'',
+          '      - name: Apply MOBILE INDIA Icons',
+          '        run: |',
+          '          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do',
+          '            mkdir -p "android/app/src/main/res/$dir"',
+          '            cp www/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher.png"',
+          '            cp www/pwa-maskable-512x512.png "android/app/src/main/res/$dir/ic_launcher_round.png"',
+          '          done',
+          '      - name: Build Debug APK',
+          '        working-directory: android',
+          '        run: chmod +x gradlew && ./gradlew assembleDebug',
+          '      - uses: actions/upload-artifact@v4',
+          '        with:',
+          '          name: MOBILE-INDIA-APK',
+          '          path: android/app/build/outputs/apk/debug/app-debug.apk',
+          '',
+        ].join('\n');
+        const readme = [
+          '# MOBILE INDIA (OM GAMES) — Standalone Android APK Builder',
+          '',
+          '## Option 1: Bina PC ke Free .apk (GitHub Actions)',
+          '1. GitHub par New Repository banake is ZIP ki saari files root me upload karo.',
+          '2. Actions tab -> Build MOBILE INDIA Android APK -> Run workflow.',
+          '3. 2-3 minute baad Artifacts -> MOBILE-INDIA-APK download karke install karo!',
+          '',
+          '## Option 2: PC par Android Studio',
+          'npm install && npx cap add android && npx cap sync android && npx cap open android',
+          '',
+        ].join('\n');
+
+        const entries: Array<{ name: string; data: Buffer }> = [
+          { name: `${prefix}/package.json`, data: Buffer.from(`${pkgJson}\n`, 'utf8') },
+          { name: `${prefix}/capacitor.config.json`, data: Buffer.from(`${capConfig}\n`, 'utf8') },
+          { name: `${prefix}/.github/workflows/build-apk.yml`, data: Buffer.from(ghWorkflow, 'utf8') },
+          { name: `${prefix}/README_HOW_TO_BUILD_APK.md`, data: Buffer.from(readme, 'utf8') },
+          ...collectDirEntries(distDir, `${prefix}/www`, new Set(['downloads', 'aistudio'])),
+        ];
+        if (entries.length <= 4) {
+          res.status(404).json({ error: 'Built game files not found — run npm run build first' });
+          return;
+        }
+        writeZipArchive(zipPath, entries);
       }
-    });
+      res.download(zipPath, 'MOBILE-INDIA-Android-APK-Builder.zip');
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to prepare MOBILE INDIA APK Builder ZIP' });
+      }
+    }
   });
 
   const httpServer = http.createServer(app);
@@ -583,11 +837,58 @@ async function startServer(): Promise<void> {
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
+    // HMR is disabled in AI Studio preview; serve a clean /@vite/client stub that keeps
+    // Vite's CSS injection (updateStyle/removeStyle) working without opening a doomed WS to :24678.
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url) {
+  return url;
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
     });
@@ -595,8 +896,12 @@ async function startServer(): Promise<void> {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.use((req, res, next) => {
+      if (req.method === 'GET' && !req.path.startsWith('/api/')) {
+        res.sendFile(path.join(distDir, 'index.html'));
+        return;
+      }
+      next();
     });
   }
 

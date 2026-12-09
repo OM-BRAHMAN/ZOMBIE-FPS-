@@ -1,108 +1,55 @@
-[gd_scene load_steps=16 format=3]
+[gd_scene load_steps=7 format=3]
 
-[ext_resource type="Texture2D" path="res://data/textures/grid.png" id="1_grid"]
-[ext_resource type="PackedScene" path="res://data/scenes/character.tscn" id="2_char"]
-[ext_resource type="PackedScene" path="res://data/scenes/debug.tscn" id="3_debug"]
-[ext_resource type="PackedScene" path="res://data/scenes/fade.tscn" id="4_fade"]
-[ext_resource type="PackedScene" path="res://data/scenes/barrel.tscn" id="5_barrel"]
-[ext_resource type="PackedScene" path="res://data/scenes/mobile_controls.tscn" id="6_mc"]
+[ext_resource type="Script" path="res://data/scripts/arena/main_arena.gd" id="1_arena_script"]
+[ext_resource type="PackedScene" path="res://data/scenes/hud.tscn" id="2_hud"]
+[ext_resource type="PackedScene" path="res://data/scenes/mobile_controls.tscn" id="3_mobile"]
 
-[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
-sky_top_color = Color(0.384314, 0.454902, 0.54902, 1)
-sky_horizon_color = Color(0.647059, 0.654902, 0.670588, 1)
-sun_curve = 0.246229
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_tdm"]
+sky_top_color = Color(0.16, 0.34, 0.56, 1)
+sky_horizon_color = Color(0.58, 0.72, 0.84, 1)
+ground_bottom_color = Color(0.14, 0.16, 0.2, 1)
+ground_horizon_color = Color(0.45, 0.52, 0.58, 1)
 
-[sub_resource type="Sky" id="Sky_1"]
-sky_material = SubResource("ProceduralSkyMaterial_1")
+[sub_resource type="Sky" id="Sky_tdm"]
+sky_material = SubResource("ProceduralSkyMaterial_tdm")
 
-[sub_resource type="Environment" id="Environment_1"]
+[sub_resource type="Environment" id="Environment_tdm"]
 background_mode = 2
-sky = SubResource("Sky_1")
+sky = SubResource("Sky_tdm")
+ambient_light_source = 2
+ambient_light_color = Color(0.75, 0.82, 0.9, 1)
+ambient_light_energy = 0.65
 tonemap_mode = 2
 glow_enabled = true
-glow_blend_mode = 1
-fog_light_color = Color(0.372549, 0.372549, 0.372549, 1)
-adjustment_enabled = true
+glow_intensity = 0.45
+fog_enabled = true
+fog_light_color = Color(0.58, 0.68, 0.78, 1)
+fog_density = 0.005
 
-[sub_resource type="BoxMesh" id="BoxMesh_wall"]
-size = Vector3(1, 6, 20)
+[node name="MainArena" type="Node3D"]
+script = ExtResource("1_arena_script")
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_wall"]
-albedo_texture = ExtResource("1_grid")
-uv1_triplanar = true
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_tdm")
 
-[sub_resource type="ConvexPolygonShape3D" id="ConvexPolygonShape3D_wall"]
-points = PackedVector3Array(-0.5, 3, 10, 0.5, 3, -10, 0.5, 3, 10, -0.5, 3, -10, -0.5, -3, 10, 0.5, -3, -10, 0.5, -3, 10, -0.5, -3, -10)
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_floor"]
-albedo_texture = ExtResource("1_grid")
-uv1_triplanar = true
-
-[sub_resource type="BoxMesh" id="BoxMesh_floor"]
-material = SubResource("StandardMaterial3D_floor")
-size = Vector3(500, 2, 500)
-
-[sub_resource type="BoxShape3D" id="BoxShape3D_floor"]
-size = Vector3(500, 2, 500)
-
-[node name="main" type="Node"]
-
-[node name="post_processing" type="Node3D" parent="."]
-
-[node name="sun" type="DirectionalLight3D" parent="post_processing"]
-transform = Transform3D(0.707107, 0.612372, -0.353553, 0, 0.5, 0.866025, 0.707107, -0.612373, 0.353553, 0, 0, 0)
-light_color = Color(0.976471, 0.959804, 0.85098, 1)
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.848048, -0.353553, 0.394736, 0, 0.744894, 0.667183, -0.529919, -0.565803, 0.631706, 0, 28, 0)
+light_color = Color(1, 0.96, 0.88, 1)
+light_energy = 1.45
 shadow_enabled = true
-directional_shadow_blend_splits = true
+shadow_blur = 1.2
 
-[node name="environment" type="WorldEnvironment" parent="post_processing"]
-environment = SubResource("Environment_1")
+[node name="FillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(-0.866025, 0.25, -0.433013, 0, 0.866025, 0.5, 0.5, 0.433013, -0.75, 0, 18, 0)
+light_color = Color(0.65, 0.8, 1, 1)
+light_energy = 0.45
 
-[node name="character" parent="." instance=ExtResource("2_char")]
-transform = Transform3D(-1.62921e-07, 0, 1, 0, 1, 0, -1, 0, -1.62921e-07, 0, 2.2, 10)
+[node name="MapContainer" type="Node3D" parent="."]
 
-[node name="debug" parent="." instance=ExtResource("3_debug")]
+[node name="BarrelsContainer" type="Node3D" parent="."]
 
-[node name="fade" parent="." instance=ExtResource("4_fade")]
+[node name="RemotePlayersContainer" type="Node3D" parent="."]
 
-[node name="mobile_controls" parent="." instance=ExtResource("6_mc")]
+[node name="HUD" parent="." instance=ExtResource("2_hud")]
 
-[node name="scenario" type="Node3D" parent="."]
-
-[node name="wall" type="StaticBody3D" parent="scenario" groups=["wallk"]]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 4, 8)
-
-[node name="mesh" type="MeshInstance3D" parent="scenario/wall"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0)
-mesh = SubResource("BoxMesh_wall")
-surface_material_override/0 = SubResource("StandardMaterial3D_wall")
-
-[node name="collision" type="CollisionShape3D" parent="scenario/wall"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0)
-shape = SubResource("ConvexPolygonShape3D_wall")
-
-[node name="terrain" type="StaticBody3D" parent="scenario" groups=["concrete"]]
-
-[node name="mesh" type="MeshInstance3D" parent="scenario/terrain"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.0358462, -0.01824, 0.0206671)
-mesh = SubResource("BoxMesh_floor")
-
-[node name="collision" type="CollisionShape3D" parent="scenario/terrain"]
-shape = SubResource("BoxShape3D_floor")
-
-[node name="props" type="Node3D" parent="scenario"]
-
-[node name="barrel_0" parent="scenario/props" instance=ExtResource("5_barrel")]
-transform = Transform3D(0.727593, 0, -0.686009, 0, 1, 0, 0.686009, 0, 0.727593, -7.54773, 2.25286, 12.1553)
-
-[node name="barrel_1" parent="scenario/props" instance=ExtResource("5_barrel")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -18.4004, 2.67564, 8.92728)
-
-[node name="barrel_2" parent="scenario/props" instance=ExtResource("5_barrel")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7.23876, 2.67564, 8.92728)
-
-[node name="barrel_3" parent="scenario/props" instance=ExtResource("5_barrel")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -8.23876, 2.67564, 17.051)
-
-[node name="barrel_4" parent="scenario/props" instance=ExtResource("5_barrel")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12.2444, 2.67564, 13.7984)
+[node name="MobileControls" parent="." instance=ExtResource("3_mobile")]

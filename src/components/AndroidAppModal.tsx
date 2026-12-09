@@ -184,18 +184,23 @@ export const AndroidAppModalTrigger: React.FC = () => {
             </div>
           </div>
 
-          {/* Footer secondary download for migrated Godot 4 project */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-white/10 text-[11px] sm:text-xs">
-            <span className="text-stone-400 font-hud-mono">
-              Original Godot 4.x migrated source ZIP:
-            </span>
+          {/* Complete Godot 4.7 Full Game (Zombie + Online TDM + TDM Map + UI) Project ZIP */}
+          <div className="border border-sky-400/45 bg-[#0e1624] p-3 flex flex-wrap items-center justify-between gap-2.5 text-[11px] sm:text-xs">
+            <div className="min-w-0">
+              <div className="font-hud-mono text-[10px] font-bold uppercase tracking-widest text-sky-400">
+                Method 3 · Godot 4.7 Full Project (APK Export Ready)
+              </div>
+              <div className="text-stone-200 mt-0.5">
+                Complete Zombie Survival + Online TDM + TDM Map + 3 Guns + Knife + 5s Grenade + BGMI UI for <strong className="text-white">Godot 4.7</strong>.
+              </div>
+            </div>
             <a
               href="/api/download/godot4-zip"
-              download="ZOMBIE-FPS-Godot4-Android.zip"
+              download="MOBILE-INDIA-Godot4.7-Full-Android.zip"
               data-testid="btn-download-godot4-zip"
-              className="text-amber-300 hover:text-amber-200 underline font-hud-mono font-bold uppercase tracking-wider"
+              className="py-2 px-3.5 bg-sky-400 hover:bg-sky-300 text-stone-950 font-display text-xs font-extrabold uppercase tracking-wider transition-colors whitespace-nowrap shrink-0"
             >
-              Download Godot 4 ZIP (20.7 MB)
+              Download Godot 4.7 Full ZIP
             </a>
           </div>
         </div>

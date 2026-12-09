@@ -1,0 +1,58 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://data/scripts/ui/lobby.gd" id="1_lobby"]
+[ext_resource type="Environment" path="res://default_env.tres" id="2_env"]
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_pedestal"]
+top_radius = 1.35
+bottom_radius = 1.55
+height = 0.22
+radial_segments = 48
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pedestal"]
+albedo_color = Color(0.11, 0.14, 0.19, 1)
+metallic = 0.55
+roughness = 0.35
+
+[sub_resource type="TorusMesh" id="TorusMesh_ring"]
+inner_radius = 1.32
+outer_radius = 1.42
+rings = 48
+
+[node name="Lobby" type="Node3D"]
+script = ExtResource("1_lobby")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = ExtResource("2_env")
+
+[node name="SunLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 4, 7, 5)
+light_color = Color(1, 0.96, 0.88, 1)
+light_energy = 1.5
+shadow_enabled = true
+
+[node name="RimLight" type="OmniLight3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5, 2.6, -2.4)
+light_color = Color(0.32, 0.74, 1, 1)
+light_energy = 2.6
+omni_range = 9.0
+
+[node name="LobbyCamera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.992546, 0.121869, 0, -0.121869, 0.992546, 0, 1.48, 3.65)
+fov = 48.0
+current = true
+
+[node name="Stage" type="Node3D" parent="."]
+
+[node name="Pedestal" type="MeshInstance3D" parent="Stage"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.11, 0)
+mesh = SubResource("CylinderMesh_pedestal")
+surface_material_override/0 = SubResource("StandardMaterial3D_pedestal")
+
+[node name="GoldRing" type="MeshInstance3D" parent="Stage"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.01, 0)
+mesh = SubResource("TorusMesh_ring")
+
+[node name="HeroPivot" type="Node3D" parent="Stage"]
+
+[node name="UILayer" type="CanvasLayer" parent="."]
