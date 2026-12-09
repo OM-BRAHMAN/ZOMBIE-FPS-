@@ -15,7 +15,7 @@
    - Persists your operative callsign, rank tier, graphics preset, and sensitivity in `user://mobile_india_profile.cfg`.
    - Confirmed callsign syncs across both Offline Zombie Survival and Online Multiplayer TDM.
 3. **3D Rotating Character Lobby (`res://data/scenes/lobby.tscn`)**
-   - Drag-to-rotate 3D showcase supporting `3rd_person_model.glb` & `Diesel.fbx` with 4 tactical outfits (`Urban Ops`, `Desert Ghost`, `Crimson Viper`, `Cyber Gold`).
+   - Drag-to-rotate 3D showcase (`3rd_person_model.glb` with Spec-Ops & Diesel Heavy armor styling) and 4 tactical outfits (`Urban Ops`, `Desert Ghost`, `Crimson Viper`, `Cyber Gold`).
    - Armory (Heroes, Weapons, Outfits), Mode Selector (`Zombie Survival`, `Online TDM`, `Combat Tutorial`), Online Rooms modal (Cloud WebSocket TDM + Direct LAN Host/Join), and 5-Tier Anti-Blur Graphics Modes (`LOW`, `NORMAL`, `MAX`, `ULTRA`, `ADVANCED`).
 4. **TDM Warehouse Arena (`res://data/scenes/main.tscn` + `tdm_map.gltf`)**
    - Exact 41 ground-level tactical cover collision AABBs + perimeter walls + 9 explosive chain-reaction barrels (`barrel.tscn`).

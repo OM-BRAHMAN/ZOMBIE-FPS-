@@ -51,8 +51,6 @@ func _spawn_lobby_character() -> void:
 		_hero_instance = null
 
 	var model_path: String = "res://data/models/characters/3rd_person_model.glb"
-	if GameState.selected_character == "diesel_fbx":
-		model_path = "res://data/models/characters/Diesel.fbx"
 
 	var root: Node3D = Node3D.new()
 	if ResourceLoader.exists(model_path):
@@ -63,6 +61,8 @@ func _spawn_lobby_character() -> void:
 				var inst3d: Node3D = inst as Node3D
 				root.add_child(inst3d)
 				_normalize_hero_scale(inst3d)
+				if GameState.selected_character == "diesel_fbx":
+					inst3d.scale *= Vector3(1.10, 1.05, 1.10)
 				_apply_outfit_accent(inst3d)
 				_play_idle_if_available(inst3d)
 
@@ -124,7 +124,12 @@ func _apply_outfit_accent(node: Node) -> void:
 			var cur: Node = stack.pop_back()
 			if cur is MeshInstance3D:
 				var mi: MeshInstance3D = cur as MeshInstance3D
-				if mi.get_active_material(0) == null:
+				var base_mat: Material = mi.get_active_material(0)
+				if base_mat is StandardMaterial3D:
+					var dup: StandardMaterial3D = (base_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+					dup.albedo_color = dup.albedo_color.lerp(primary, 0.42)
+					mi.material_override = dup
+				elif base_mat == null:
 					var dmat: StandardMaterial3D = StandardMaterial3D.new()
 					dmat.albedo_color = primary
 					dmat.roughness = 0.72
@@ -346,7 +351,7 @@ func _build_armory_modal(parent: Control) -> void:
 	c_row.add_theme_constant_override("separation", 8)
 	for cid in ["soldier_glb", "diesel_fbx"]:
 		var b: Button = Button.new()
-		b.text = "Spec-Ops GLB" if cid == "soldier_glb" else "Diesel Heavy FBX"
+		b.text = "Spec-Ops Operative" if cid == "soldier_glb" else "Diesel Heavy"
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.pressed.connect(func() -> void:
 			GameState.selected_character = cid

@@ -141,7 +141,7 @@ func _build_ui() -> void:
 	char_row.add_child(char_lbl)
 	_char_choice_btn = OptionButton.new()
 	_char_choice_btn.add_item("Spec-Ops Soldier (3rd_person_model.glb)", 0)
-	_char_choice_btn.add_item("Diesel Heavy (Diesel.fbx)", 1)
+	_char_choice_btn.add_item("Diesel Heavy Commander", 1)
 	_char_choice_btn.selected = 0 if GameState.selected_character == "soldier_glb" else 1
 	_char_choice_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	char_row.add_child(_char_choice_btn)
