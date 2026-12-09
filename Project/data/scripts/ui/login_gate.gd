@@ -13,7 +13,7 @@ var _confirm_preview: Label
 var _char_choice_btn: OptionButton
 
 func _ready() -> void:
-	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	GameState.apply_graphics_mode(get_viewport())
 	_build_ui()
 

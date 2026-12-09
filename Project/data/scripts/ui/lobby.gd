@@ -27,7 +27,7 @@ var _profile_name_lbl: Label
 var _profile_stats_lbl: Label
 
 func _ready() -> void:
-	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	NetManager.disconnect_all()
 	GameState.apply_graphics_mode(get_viewport(), world_env.environment, sun_light)
 	_apply_gold_ring_material()

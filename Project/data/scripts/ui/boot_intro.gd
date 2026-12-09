@@ -18,7 +18,7 @@ var _progress_bar: ProgressBar
 var _status_label: Label
 
 func _ready() -> void:
-	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	GameState.apply_graphics_mode(get_viewport())
 	_build_ui()
 

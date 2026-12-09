@@ -662,8 +662,8 @@ func _physics_process(delta: float) -> void:
 			_emit_hud_state()
 
 	# Movement input (Keyboard + Android Touch Joystick combined)
-	var kb_x: float = Input.get_axis("key_left", "key_right")
-	var kb_y: float = Input.get_axis("key_forward", "key_backward")
+	var kb_x: float = Input.get_axis("key_move_left", "key_move_right")
+	var kb_y: float = Input.get_axis("key_move_forward", "key_move_back")
 	var input_vec: Vector2 = Vector2(kb_x, kb_y)
 	if touch_move_vec.length() > 0.05:
 		input_vec = touch_move_vec

@@ -1,9 +1,0 @@
-extends Node3D
-
-@export var timer : Timer
-
-func _ready() -> void:
-	if timer == null and has_node("timer"):
-		timer = $timer
-	if timer != null:
-		timer.timeout.connect(queue_free)
