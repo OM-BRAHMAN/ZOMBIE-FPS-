@@ -1,12 +1,16 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   computeCompassHeadingDeg,
   createMultiTouchState,
+  DEFAULT_HUD_CONTROL_CONFIG,
   getCompassWindowTicks,
+  QUICK_CHAT_PRESETS,
   shouldAcceptInstantTap,
   WEAPON_CONFIGS,
+  type HitFeedbackSettings,
+  type HudControlConfig,
+  type HudControlId,
   type HudLayoutSettings,
-  type HudOffset,
   type WeaponId,
 } from '../game/fpsRules';
 import type { HudSnapshot } from '../game/fpsEngine';
@@ -17,7 +21,11 @@ interface GameHudProps {
   touchEnabled: boolean;
   muted: boolean;
   hudLayout: HudLayoutSettings;
+  hitFeedback: HitFeedbackSettings;
   editingHud: boolean;
+  selectedControl: HudControlId | null;
+  onSelectControl: (id: HudControlId) => void;
+  onUpdateControl: (id: HudControlId, patch: Partial<HudControlConfig>) => void;
   onToggleTouch: () => void;
   onToggleMute: () => void;
   onToggleHudEdit: () => void;
@@ -28,7 +36,7 @@ interface GameHudProps {
   onThrowGrenade: () => void;
   onUseMedkit: () => void;
   onSkipTutorial: () => void;
-  onDragOffset: (slot: 'weapons' | 'vitals', next: HudOffset) => void;
+  onSendChat: (text: string) => void;
 }
 
 /**
@@ -91,7 +99,11 @@ export const GameHud: React.FC<GameHudProps> = ({
   touchEnabled,
   muted,
   hudLayout,
+  hitFeedback,
   editingHud,
+  selectedControl,
+  onSelectControl,
+  onUpdateControl,
   onToggleTouch,
   onToggleMute,
   onToggleHudEdit,
@@ -102,19 +114,29 @@ export const GameHud: React.FC<GameHudProps> = ({
   onThrowGrenade,
   onUseMedkit,
   onSkipTutorial,
-  onDragOffset,
+  onSendChat,
 }) => {
+  const [chatOpen, setChatOpen] = useState(false);
   const dragRef = useRef<{
-    slot: 'weapons' | 'vitals';
+    id: HudControlId;
     pointerId: number;
     startX: number;
     startY: number;
     originX: number;
     originY: number;
+    scaleDivisor: number;
   } | null>(null);
   const hudTapRef = useRef(createMultiTouchState());
 
   if (hud.phase !== 'playing') return null;
+
+  const getCtrl = (id: HudControlId): HudControlConfig =>
+    hudLayout.controls?.[id] ?? DEFAULT_HUD_CONTROL_CONFIG;
+
+  const vitalsCfg = getCtrl('vitals');
+  const weaponsCfg = getCtrl('weapons');
+  const medkitCfg = getCtrl('medkit');
+  const grenadeCfg = getCtrl('grenade');
 
   const fireHudTap = (
     key: string,
@@ -129,40 +151,43 @@ export const GameHud: React.FC<GameHudProps> = ({
     fn();
   };
 
-  const startDrag = (
-    slot: 'weapons' | 'vitals',
-    e: React.PointerEvent<HTMLDivElement>,
+  const startControlDrag = (
+    id: HudControlId,
+    e: React.PointerEvent<HTMLElement>,
+    scaleDivisor = 1,
   ) => {
     if (!editingHud) return;
     e.stopPropagation();
     e.preventDefault();
+    onSelectControl(id);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // Ignore synthetic events
     }
-    const base = hudLayout.offsets[slot];
+    const base = getCtrl(id);
     dragRef.current = {
-      slot,
+      id,
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       originX: base.x,
       originY: base.y,
+      scaleDivisor: Math.max(0.5, scaleDivisor),
     };
   };
 
-  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const moveControlDrag = (e: React.PointerEvent<HTMLElement>) => {
     const d = dragRef.current;
     if (!d || d.pointerId !== e.pointerId) return;
     e.stopPropagation();
-    onDragOffset(d.slot, {
-      x: Math.round(d.originX + (e.clientX - d.startX)),
-      y: Math.round(d.originY + (e.clientY - d.startY)),
+    onUpdateControl(d.id, {
+      x: Math.round(d.originX + (e.clientX - d.startX) / d.scaleDivisor),
+      y: Math.round(d.originY + (e.clientY - d.startY) / d.scaleDivisor),
     });
   };
 
-  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+  const endControlDrag = (e: React.PointerEvent<HTMLElement>) => {
     if (dragRef.current?.pointerId === e.pointerId) {
       dragRef.current = null;
     }
@@ -226,7 +251,11 @@ export const GameHud: React.FC<GameHudProps> = ({
           <span
             className="w-1 h-1 rounded-full"
             style={{
-              backgroundColor: isHeadshotFlash ? '#ef4444' : hud.isAds ? '#facc15' : '#ffffff',
+              backgroundColor: isHeadshotFlash
+                ? hitFeedback.headshotColor
+                : hud.isAds
+                  ? '#facc15'
+                  : '#ffffff',
               boxShadow: '0 0 2px #000',
             }}
           />
@@ -250,8 +279,12 @@ export const GameHud: React.FC<GameHudProps> = ({
           {(hud.hitMarkerTimer > 0 || isHeadshotFlash) && (
             <svg
               viewBox="0 0 32 32"
+              data-testid="hud-hit-marker-svg"
               className="absolute w-8 h-8"
-              style={{ color: isHeadshotFlash ? '#ef4444' : '#facc15' }}
+              style={{
+                color: isHeadshotFlash ? hitFeedback.headshotColor : hitFeedback.bodyHitColor,
+                filter: 'drop-shadow(0 0 2px rgba(0,0,0,0.9))',
+              }}
             >
               <path
                 d="M6 6l6 6M26 6l-6 6M6 26l6-6M26 26l-6-6"
@@ -264,7 +297,10 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
 
         {isHeadshotFlash && (
-          <div className="absolute top-12 left-1/2 -translate-x-1/2 font-display text-[11px] font-bold tracking-widest uppercase text-red-400 hud-text-shadow whitespace-nowrap">
+          <div
+            className="absolute top-12 left-1/2 -translate-x-1/2 font-display text-[11px] font-bold tracking-widest uppercase hud-text-shadow whitespace-nowrap"
+            style={{ color: hitFeedback.headshotColor }}
+          >
             HEADSHOT
           </div>
         )}
@@ -293,22 +329,33 @@ export const GameHud: React.FC<GameHudProps> = ({
           {/* TOP-LEFT CORNER: BGMI-Style Alive / Kills Counter + Wave Difficulty Readout */}
           <div
             data-testid="hud-vitals-cluster"
-            onPointerDown={(e) => startDrag('vitals', e)}
-            onPointerMove={moveDrag}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
+            data-hud-selected={editingHud && selectedControl === 'vitals' ? 'true' : 'false'}
+            onPointerDown={(e) => startControlDrag('vitals', e, 1)}
+            onPointerMove={moveControlDrag}
+            onPointerUp={endControlDrag}
+            onPointerCancel={endControlDrag}
             className={`fixed top-2.5 left-2.5 sm:top-3.5 sm:left-4 flex flex-col gap-1.5 ${
               editingHud
-                ? 'pointer-events-auto cursor-grab active:cursor-grabbing border-2 border-dashed border-amber-400 p-1.5 bg-black/50'
+                ? 'pointer-events-auto cursor-grab active:cursor-grabbing p-1.5 bg-black/50'
                 : 'pointer-events-none'
             }`}
             style={{
-              transform: `translate3d(${hudLayout.offsets.vitals.x}px, ${hudLayout.offsets.vitals.y}px, 0)`,
+              transform: `translate3d(${hudLayout.offsets.vitals.x + vitalsCfg.x}px, ${hudLayout.offsets.vitals.y + vitalsCfg.y}px, 0) scale(${vitalsCfg.scale})`,
+              transformOrigin: 'top left',
+              opacity: vitalsCfg.opacity,
+              border: editingHud
+                ? selectedControl === 'vitals'
+                  ? '2px solid #22d3ee'
+                  : '2px dashed #f59e0b'
+                : undefined,
             }}
           >
             {editingHud && (
-              <span className="text-[10px] font-hud-mono uppercase tracking-wider text-amber-300">
-                Drag Match Bar
+              <span
+                className="text-[10px] font-hud-mono uppercase tracking-wider"
+                style={{ color: selectedControl === 'vitals' ? '#67e8f9' : '#fcd34d' }}
+              >
+                Match Bar
               </span>
             )}
 
@@ -713,6 +760,45 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               )}
 
+              {/* 1v1 Red Cage Live Round Score Header */}
+              {hud.mode === 'multiplayer' && hud.multiplayer.duel.active && (
+                <div
+                  data-testid="hud-duel-mini-scoreboard"
+                  className="flex items-center gap-2 px-3 py-1 border border-red-500/65 bg-stone-950/88 font-hud-mono text-[11px] font-extrabold uppercase tracking-wider shadow-lg"
+                >
+                  <span className="text-red-400">
+                    R{hud.multiplayer.duel.round}/{hud.multiplayer.duel.totalRounds}
+                  </span>
+                  <span className="text-white/25">|</span>
+                  <span className="text-red-300 truncate max-w-[78px]">
+                    {hud.multiplayer.duel.redName}
+                  </span>
+                  <span className="px-1.5 py-0.5 bg-red-600/90 text-white">
+                    {hud.multiplayer.duel.redScore}
+                  </span>
+                  <span className="text-amber-300">-</span>
+                  <span className="px-1.5 py-0.5 bg-blue-600/90 text-white">
+                    {hud.multiplayer.duel.blueScore}
+                  </span>
+                  <span className="text-sky-300 truncate max-w-[78px]">
+                    {hud.multiplayer.duel.blueName}
+                  </span>
+                </div>
+              )}
+
+              {/* Animated Kill Streak Banner (Double Kill / Triple Kill / Critical Headshot / Unstoppable) */}
+              {hud.killStreakBanner && (
+                <div
+                  key={hud.killStreakBanner}
+                  data-testid="hud-killstreak-banner"
+                  className="px-4 py-1 border border-amber-400/80 bg-stone-950/90 text-center shadow-xl duel-pop-in"
+                >
+                  <div className="font-display text-sm sm:text-base font-black uppercase tracking-[0.2em] text-amber-300">
+                    {hud.killStreakBanner}
+                  </div>
+                </div>
+              )}
+
               {/* Supply Pickup Toast */}
               {hud.pickupToast && (
                 <div
@@ -733,6 +819,91 @@ export const GameHud: React.FC<GameHudProps> = ({
                   {hud.pickupToast.label}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* MULTIPLAYER QUICK TACTICAL CHAT (Mid-Left / Lower-Left, never blocks movement or firing) */}
+          {hud.mode === 'multiplayer' && !editingHud && (
+            <div className="fixed left-2.5 bottom-24 sm:left-4 sm:bottom-24 z-30 flex flex-col items-start gap-1.5 pointer-events-none max-w-[240px]">
+              {hud.multiplayer.chatMessages.length > 0 && (
+                <div
+                  data-testid="hud-mp-chat-feed"
+                  className="flex flex-col gap-1 w-full pointer-events-none"
+                >
+                  {hud.multiplayer.chatMessages.slice(-4).map((m) => (
+                    <div
+                      key={m.id}
+                      className="px-2 py-1 border border-white/10 bg-stone-950/78 font-hud-mono text-[10px] leading-tight text-stone-100 shadow"
+                    >
+                      <span
+                        className={
+                          m.team === 'red'
+                            ? 'font-bold text-red-300 mr-1.5'
+                            : 'font-bold text-sky-300 mr-1.5'
+                        }
+                      >
+                        {m.name}:
+                      </span>
+                      <span>{m.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {chatOpen && (
+                <div
+                  data-testid="hud-quick-chat-menu"
+                  className="pointer-events-auto p-1.5 border border-amber-400/55 bg-stone-950/94 flex flex-col gap-1 shadow-xl w-[190px]"
+                >
+                  {QUICK_CHAT_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      tabIndex={-1}
+                      onPointerDown={(e) =>
+                        fireHudTap(
+                          `chat_${preset}`,
+                          () => {
+                            onSendChat(preset);
+                            setChatOpen(false);
+                          },
+                          e,
+                          true,
+                        )
+                      }
+                      onClick={(e) =>
+                        fireHudTap(
+                          `chat_${preset}`,
+                          () => {
+                            onSendChat(preset);
+                            setChatOpen(false);
+                          },
+                          e,
+                          false,
+                        )
+                      }
+                      className="text-left px-2 py-1 bg-white/5 hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/60 font-hud-mono text-[10px] font-bold text-stone-100"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="btn-toggle-quick-chat"
+                onPointerDown={(e) =>
+                  fireHudTap('toggle_chat', () => setChatOpen((v) => !v), e, true)
+                }
+                onClick={(e) =>
+                  fireHudTap('toggle_chat', () => setChatOpen((v) => !v), e, false)
+                }
+                className="pointer-events-auto px-2.5 py-1 rounded-full border border-white/30 bg-stone-950/75 hover:border-amber-400 font-hud-mono text-[10px] font-bold uppercase tracking-wider text-stone-100"
+              >
+                {chatOpen ? 'Close Chat' : 'Quick Chat'}
+              </button>
             </div>
           )}
 
@@ -938,18 +1109,25 @@ export const GameHud: React.FC<GameHudProps> = ({
             role="tablist"
             aria-label="Weapon selection"
             data-testid="top-corner-weapon-switcher"
-            onPointerDown={(e) => startDrag('weapons', e)}
-            onPointerMove={moveDrag}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
+            data-hud-selected={editingHud && selectedControl === 'weapons' ? 'true' : 'false'}
+            onPointerDown={(e) => startControlDrag('weapons', e, hudLayout.controlScale)}
+            onPointerMove={moveControlDrag}
+            onPointerUp={endControlDrag}
+            onPointerCancel={endControlDrag}
             className={`fixed bottom-2 sm:bottom-3.5 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 pointer-events-auto touch-none ${
               editingHud
-                ? 'cursor-grab active:cursor-grabbing border-2 border-dashed border-amber-400 p-1.5 bg-black/55'
+                ? 'cursor-grab active:cursor-grabbing p-1.5 bg-black/55'
                 : ''
             }`}
             style={{
-              transform: `translate3d(${hudLayout.offsets.weapons.x}px, ${hudLayout.offsets.weapons.y}px, 0) scale(${hudLayout.controlScale})`,
+              transform: `translate3d(${hudLayout.offsets.weapons.x + weaponsCfg.x}px, ${hudLayout.offsets.weapons.y + weaponsCfg.y}px, 0) scale(${hudLayout.controlScale * weaponsCfg.scale})`,
               transformOrigin: 'bottom center',
+              opacity: weaponsCfg.opacity,
+              border: editingHud
+                ? selectedControl === 'weapons'
+                  ? '2px solid #22d3ee'
+                  : '2px dashed #f59e0b'
+                : undefined,
             }}
           >
             {/* BGMI Medkit Healing Progress Channel Bar (only visible while applying medkit) */}
@@ -973,8 +1151,14 @@ export const GameHud: React.FC<GameHudProps> = ({
             {/* Active fire mode / reload status line above weapon deck (matches BGMI "Burst" / reload strip) */}
             <div className="flex items-center gap-2 pointer-events-none">
               {editingHud && (
-                <span className="text-[10px] font-hud-mono uppercase tracking-wider text-amber-300">
-                  Drag Weapon Deck
+                <span
+                  className={`px-1.5 py-0.5 text-[9px] font-hud-mono font-bold uppercase tracking-wider border ${
+                    selectedControl === 'weapons'
+                      ? 'bg-cyan-400 text-stone-950 border-cyan-300'
+                      : 'bg-black/80 text-amber-300 border-amber-400/50'
+                  }`}
+                >
+                  WEAPONS
                 </span>
               )}
               <span
@@ -1011,31 +1195,48 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             {/* BGMI Row: Medkit Button (Left) + 3 Weapon Silhouette Cards (Center) + Frag Grenade Button (Right) */}
             <div className="flex items-center gap-2">
-              {/* BGMI Circular Medkit Slot (Left of weapon deck) */}
+              {/* BGMI Circular Medkit Slot (Left of weapon deck — independently editable!) */}
               <button
                 type="button"
                 tabIndex={-1}
                 aria-label={`Use Medkit (${hud.medkitCount} remaining)`}
                 data-testid="btn-medkit"
+                data-hud-selected={editingHud && selectedControl === 'medkit' ? 'true' : 'false'}
                 onPointerDown={(e) => {
-                  if (editingHud) return;
+                  if (editingHud) {
+                    startControlDrag('medkit', e, hudLayout.controlScale * weaponsCfg.scale);
+                    return;
+                  }
                   fireHudTap('use_medkit', onUseMedkit, e, true);
                 }}
+                onPointerMove={moveControlDrag}
+                onPointerUp={endControlDrag}
+                onPointerCancel={endControlDrag}
                 onClick={(e) => {
                   if (editingHud) return;
                   fireHudTap('use_medkit', onUseMedkit, e, false);
                 }}
-                className="relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0"
+                className={`relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0 ${
+                  editingHud ? 'cursor-grab active:cursor-grabbing' : ''
+                }`}
                 style={{
+                  transform: `translate3d(${medkitCfg.x}px, ${medkitCfg.y}px, 0) scale(${medkitCfg.scale})`,
                   backgroundColor: hud.isHealingMedkit
                     ? 'rgba(16, 185, 129, 0.42)'
                     : 'rgba(14, 18, 24, 0.68)',
-                  borderColor: hud.isHealingMedkit
-                    ? '#34d399'
-                    : hud.medkitCount > 0 && hud.playerHp < hud.playerMaxHp
-                      ? 'rgba(52, 211, 153, 0.72)'
-                      : 'rgba(255, 255, 255, 0.28)',
-                  opacity: hud.medkitCount === 0 ? 0.5 : 1,
+                  borderColor:
+                    editingHud && selectedControl === 'medkit'
+                      ? '#22d3ee'
+                      : hud.isHealingMedkit
+                        ? '#34d399'
+                        : hud.medkitCount > 0 && hud.playerHp < hud.playerMaxHp
+                          ? 'rgba(52, 211, 153, 0.72)'
+                          : 'rgba(255, 255, 255, 0.28)',
+                  boxShadow:
+                    editingHud && selectedControl === 'medkit'
+                      ? '0 0 14px rgba(34, 211, 238, 0.75)'
+                      : undefined,
+                  opacity: (hud.medkitCount === 0 && !editingHud ? 0.5 : 1) * medkitCfg.opacity,
                 }}
               >
                 <svg
@@ -1205,33 +1406,49 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </button>
               </div>
 
-              {/* BGMI Circular V40 Mini Frag Grenade Slot (Right of weapon deck) */}
+              {/* BGMI Circular V40 Mini Frag Grenade Slot (Right of weapon deck — independently editable!) */}
               <button
                 type="button"
                 tabIndex={-1}
                 aria-label={`Equip V40 Frag Grenade (${hud.grenadeCount} remaining)`}
                 data-testid="btn-grenade"
+                data-hud-selected={editingHud && selectedControl === 'grenade' ? 'true' : 'false'}
                 onPointerDown={(e) => {
-                  if (editingHud) return;
+                  if (editingHud) {
+                    startControlDrag('grenade', e, hudLayout.controlScale * weaponsCfg.scale);
+                    return;
+                  }
                   fireHudTap('throw_grenade', onThrowGrenade, e, true);
                 }}
+                onPointerMove={moveControlDrag}
+                onPointerUp={endControlDrag}
+                onPointerCancel={endControlDrag}
                 onClick={(e) => {
                   if (editingHud) return;
                   fireHudTap('throw_grenade', onThrowGrenade, e, false);
                 }}
-                className="relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0"
+                className={`relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0 ${
+                  editingHud ? 'cursor-grab active:cursor-grabbing' : ''
+                }`}
                 style={{
+                  transform: `translate3d(${grenadeCfg.x}px, ${grenadeCfg.y}px, 0) scale(${grenadeCfg.scale})`,
                   backgroundColor:
                     hud.activeHandMode === 'grenade'
                       ? 'rgba(245, 158, 11, 0.36)'
                       : 'rgba(14, 18, 24, 0.68)',
                   borderColor:
-                    hud.activeHandMode === 'grenade' || hud.tutorial.highlight === 'grenade'
-                      ? '#facc15'
-                      : hud.grenadeCount > 0
-                        ? 'rgba(250, 204, 21, 0.72)'
-                        : 'rgba(255, 255, 255, 0.25)',
-                  opacity: hud.grenadeCount === 0 ? 0.5 : 1,
+                    editingHud && selectedControl === 'grenade'
+                      ? '#22d3ee'
+                      : hud.activeHandMode === 'grenade' || hud.tutorial.highlight === 'grenade'
+                        ? '#facc15'
+                        : hud.grenadeCount > 0
+                          ? 'rgba(250, 204, 21, 0.72)'
+                          : 'rgba(255, 255, 255, 0.25)',
+                  boxShadow:
+                    editingHud && selectedControl === 'grenade'
+                      ? '0 0 14px rgba(34, 211, 238, 0.75)'
+                      : undefined,
+                  opacity: (hud.grenadeCount === 0 && !editingHud ? 0.5 : 1) * grenadeCfg.opacity,
                 }}
               >
                 <svg

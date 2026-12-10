@@ -105,7 +105,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         aria-modal="true"
         aria-label="Online Multiplayer Lobby"
         data-testid="multiplayer-lobby-dialog"
-        className="w-full max-w-lg max-h-[92vh] overflow-y-auto tactical-panel border p-5 sm:p-6 text-stone-100 shadow-2xl"
+        className="w-full max-w-lg max-h-[90dvh] modal-scroll tactical-panel border p-5 sm:p-6 text-stone-100 shadow-2xl"
         style={{
           backgroundColor: 'rgba(14, 19, 27, 0.98)',
           borderColor: 'rgba(16, 185, 129, 0.45)',

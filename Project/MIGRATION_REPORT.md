@@ -17,7 +17,7 @@
 3. **3D Rotating Character Lobby (`res://data/scenes/lobby.tscn`)**
    - Drag-to-rotate 3D showcase (`3rd_person_model.glb` with Spec-Ops & Diesel Heavy armor styling) and 4 tactical outfits (`Urban Ops`, `Desert Ghost`, `Crimson Viper`, `Cyber Gold`).
    - Armory (Heroes, Weapons, Outfits), Mode Selector (`Zombie Survival`, `Online TDM`, `Combat Tutorial`), Online Rooms modal (Cloud WebSocket TDM + Direct LAN Host/Join), and 5-Tier Anti-Blur Graphics Modes (`LOW`, `NORMAL`, `MAX`, `ULTRA`, `ADVANCED`).
-4. **TDM Warehouse Arena (`res://data/scenes/main.tscn` + `tdm_map.gltf`)**
+4. **TDM Warehouse Arena (`res://data/scenes/main.tscn` + `tdm_map.glb`)**
    - Exact 41 ground-level tactical cover collision AABBs + perimeter walls + 9 explosive chain-reaction barrels (`barrel.tscn`).
 5. **Complete First-Person Combat System (`res://data/scenes/character.tscn`)**
    - 3 Real glTF Firearms: **MK 23**, **Glock 17**, **Kriss Vector** (auto-fire, ADS zoom, recoil, real `.ogg` fire/reload/draw/empty SFX, and **Auto-Reload** at `0` mag).

@@ -45,7 +45,7 @@
       ],
       "min": [
         -1,
-        -0.99998927116394043,
+        -0.9999892711639404,
         -0.10942899435758591,
         1
       ],
@@ -56,12 +56,12 @@
       "componentType": 5126,
       "count": 643,
       "max": [
-        0.99206197261810303,
-        0.88259702920913696
+        0.992061972618103,
+        0.882597029209137
       ],
       "min": [
-        0.0079439999535679817,
-        0.0078130001202225685
+        0.007943999953567982,
+        0.007813000120222569
       ],
       "type": "VEC2"
     },
@@ -129,13 +129,13 @@
   ],
   "images": [
     {
-      "uri": "textures/barrel_lowinitialShadingGroup_baseColor.png"
+      "uri": "textures/color.png"
     },
     {
-      "uri": "textures/barrel_lowinitialShadingGroup_normal.png"
+      "uri": "textures/normal.png"
     },
     {
-      "uri": "textures/barrel_lowinitialShadingGroup_metallicRoughness.png"
+      "uri": "textures/roughness.png"
     }
   ],
   "materials": [
@@ -191,10 +191,10 @@
       ],
       "name": "RootNode (gltf orientation matrix)",
       "rotation": [
-        -0.70710678118654746,
-        -0,
-        -0,
-        0.70710678118654757
+        -0.7071067811865475,
+        0,
+        0,
+        0.7071067811865476
       ]
     },
     {
@@ -246,4 +246,3 @@
     }
   ]
 }
-

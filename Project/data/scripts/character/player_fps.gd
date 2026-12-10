@@ -147,9 +147,10 @@ const HEAL_DURATION: float = 3.0
 
 var _audio_cache: Dictionary = {}
 var _footstep_streams: Array[AudioStream] = []
+var _weapon_anims: Dictionary = {}
 var _hud_emit_accum: float = 0.0
-var _base_rig_pos: Vector3 = Vector3(0.24, -0.24, -0.46)
-var _ads_rig_pos: Vector3 = Vector3(0.0, -0.17, -0.34)
+var _base_rig_pos: Vector3 = Vector3(0.14, -0.15, -0.34)
+var _ads_rig_pos: Vector3 = Vector3(0.0, -0.10, -0.26)
 
 func _ready() -> void:
 	add_to_group("player")
@@ -157,11 +158,77 @@ func _ready() -> void:
 	collision_mask = 1 | 2
 	current_weapon = GameState.primary_weapon if WEAPON_STATS.has(GameState.primary_weapon) else "kriss"
 	_load_audio_assets()
+	_setup_weapon_gltfs()
 	_build_knife_and_grenade_viewmodels()
 	_equip_weapon(current_weapon, false)
 	if not GameState.touch_controls_enabled:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	_emit_hud_state()
+
+func _setup_weapon_gltfs() -> void:
+	var rigs: Dictionary = {
+		"mk_23": mk23_node,
+		"glock_17": glock_node,
+		"kriss": kriss_node,
+	}
+	for wid in rigs.keys():
+		var wnode: Node3D = rigs[wid] as Node3D
+		if wnode == null:
+			continue
+		var model_root: Node3D = wnode.get_node_or_null("Model") as Node3D
+		var stack: Array[Node] = [wnode]
+		var found_ap: AnimationPlayer = null
+		var found_skel: Skeleton3D = null
+		while not stack.is_empty():
+			var cur: Node = stack.pop_back()
+			if cur is MeshInstance3D:
+				var mi: MeshInstance3D = cur as MeshInstance3D
+				mi.extra_cull_margin = 16.0
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			elif cur is AnimationPlayer and found_ap == null:
+				found_ap = cur as AnimationPlayer
+			elif cur is Skeleton3D and found_skel == null:
+				found_skel = cur as Skeleton3D
+			for ch in cur.get_children():
+				stack.append(ch)
+		if found_ap != null:
+			_weapon_anims[wid] = found_ap
+			# Pose at Shoot/Idle frame 0 for clean forward-aimed ready stance
+			for ready_name in ["Shoot", "Idle", "Draw"]:
+				if found_ap.has_animation(ready_name):
+					found_ap.play(ready_name)
+					found_ap.seek(0.0, true)
+					found_ap.pause()
+					break
+		if found_skel != null and model_root != null:
+			# Auto-anchor directly on the weapon receiver bone so gun & gloved hands sit right in FPS view!
+			var anchor_idx: int = -1
+			for bi in range(found_skel.get_bone_count()):
+				var bname: String = found_skel.get_bone_name(bi).to_lower()
+				if "mark23" in bname or "glock" in bname or "vector" in bname:
+					anchor_idx = bi
+					break
+			if anchor_idx == -1:
+				for bi in range(found_skel.get_bone_count()):
+					var bname2: String = found_skel.get_bone_name(bi).to_lower()
+					if "righthand" in bname2:
+						anchor_idx = bi
+						break
+			if anchor_idx >= 0:
+				var bone_world: Vector3 = found_skel.to_global(found_skel.get_bone_global_pose(anchor_idx).origin)
+				var bone_in_rig: Vector3 = wnode.to_local(bone_world)
+				var fine_tune: Vector3 = Vector3(0.02, -0.02, -0.06) if wid == "kriss" else Vector3(0.02, 0.0, -0.02)
+				model_root.position = model_root.position - bone_in_rig + fine_tune
+
+func _play_weapon_anim(weapon_id: String, anim_name: String) -> void:
+	if not _weapon_anims.has(weapon_id):
+		return
+	var ap: AnimationPlayer = _weapon_anims[weapon_id] as AnimationPlayer
+	if ap == null:
+		return
+	if ap.has_animation(anim_name):
+		ap.stop()
+		ap.play(anim_name)
 
 func _load_audio_assets() -> void:
 	var paths: Dictionary = {
@@ -402,6 +469,7 @@ func start_reload() -> void:
 	_reload_total = float(stats["reload_time"])
 	_reload_timer = _reload_total
 	_play_sfx(current_weapon + "_reload", 0.98, 1.02)
+	_play_weapon_anim(current_weapon, "Reload")
 	tutorial_action.emit("reload")
 	_emit_hud_state()
 
@@ -416,8 +484,10 @@ func _equip_weapon(weapon_id: String, play_audio: bool = true) -> void:
 	if weapon_id == "knife":
 		is_ads = false
 	_update_weapon_visibility()
-	if play_audio and weapon_id != "knife":
-		_play_sfx(weapon_id + "_draw", 0.96, 1.04)
+	if weapon_id != "knife":
+		_play_weapon_anim(weapon_id, "Draw")
+		if play_audio:
+			_play_sfx(weapon_id + "_draw", 0.96, 1.04)
 	_emit_hud_state()
 
 func _update_weapon_visibility() -> void:
@@ -474,6 +544,7 @@ func _try_fire(is_just_pressed: bool) -> void:
 	if muzzle_light:
 		muzzle_light.visible = true
 	_play_sfx(current_weapon + "_fire", 0.94, 1.07)
+	_play_weapon_anim(current_weapon, "Shoot")
 
 	_fire_raycast(int(stats["damage"]), float(stats["range"]), str(stats["name"]), current_weapon)
 

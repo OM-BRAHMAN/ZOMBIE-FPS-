@@ -3,32 +3,49 @@ import { FpsEngine, type HudSnapshot } from './game/fpsEngine';
 import {
   clampAudioMix,
   clampCareerProfile,
+  clampHitFeedback,
   clampHudLayout,
   DEFAULT_AUDIO_MIX,
   DEFAULT_CAREER_PROFILE,
   DEFAULT_GRAPHICS_MODE,
+  DEFAULT_HIT_FEEDBACK,
   DEFAULT_HUD_LAYOUT,
   DEFAULT_TOUCH_SENSITIVITY,
   detectIsTouchDevice,
+  INITIAL_DUEL_HUD,
   INITIAL_GRENADES,
   INITIAL_MEDKITS,
   INITIAL_MINIMAP_SNAPSHOT,
+  INITIAL_TDM_VICTORY,
   PLAYER_MAX_HP,
   recordCareerMatchDelta,
+  resetSingleHudControl,
   sanitizeGraphicsMode,
   sanitizePlayerName,
   sanitizeRoomCode,
   shouldShowRotateOverlay,
+  updateSingleHudControl,
   type AudioMixSettings,
   type CareerProfile,
   type GraphicsModeId,
+  type HeadshotSoundId,
+  type HitFeedbackSettings,
+  type HudControlConfig,
+  type HudControlId,
   type HudLayoutSettings,
-  type HudOffset,
   type LobbyCharacterId,
   type LobbyModeId,
   type OutfitId,
   type WeaponId,
 } from './game/fpsRules';
+import {
+  SocialClient,
+  type IncomingDuelChallenge,
+  type IncomingFriendRequest,
+  type OnlineSocialUser,
+  type SavedFriend,
+  type SocialStatus,
+} from './game/socialClient';
 import type { User } from 'firebase/auth';
 import {
   createCloudPlayerProfile,
@@ -49,13 +66,19 @@ import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { BgmiLobby } from './components/BgmiLobby';
 import { LoginAndNameGate, type AuthGateStage } from './components/LoginAndNameGate';
 import { OfflineIndicator } from './components/AndroidAppModal';
+import { SocialFriendsModal, SocialInviteToast } from './components/SocialFriendsModal';
+import { DuelOverlay } from './components/DuelOverlay';
+import { TdmVictoryOverlay } from './components/TdmVictoryOverlay';
 
 const HUD_STORAGE_KEY = 'fps_hud_layout_v1';
 const AUDIO_STORAGE_KEY = 'fps_audio_mix_v1';
+const HIT_FEEDBACK_STORAGE_KEY = 'fps_hit_feedback_v1';
 const GRAPHICS_STORAGE_KEY = 'deadly_world_graphics_mode_v1';
 const CAREER_STORAGE_KEY = 'dw_career_profile_v1';
 const GUEST_SESSION_KEY = 'dw_guest_session_v1';
 const TUTORIAL_DONE_KEY = 'mobile_india_tutorial_done_v1';
+const SOCIAL_FRIENDS_STORAGE_KEY = 'mobile_india_friends_v1';
+const SOCIAL_UID_STORAGE_KEY = 'mobile_india_social_uid_v1';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
@@ -104,11 +127,13 @@ const INITIAL_HUD: HudSnapshot = {
   hitMarkerTimer: 0,
   headshotMarkerTimer: 0,
   pickupToast: null,
+  killStreakBanner: null,
   minimap: INITIAL_MINIMAP_SNAPSHOT,
   multiplayer: {
     status: 'disconnected',
     errorMessage: null,
     roomCode: 'GLOBAL-TDM',
+    roomType: 'tdm',
     playerName: 'Operative',
     selfId: null,
     team: 'red',
@@ -117,6 +142,9 @@ const INITIAL_HUD: HudSnapshot = {
     onlineCount: 0,
     respawning: false,
     killFeed: [],
+    chatMessages: [],
+    duel: { ...INITIAL_DUEL_HUD },
+    tdmVictory: { ...INITIAL_TDM_VICTORY },
   },
   tutorial: {
     active: false,
@@ -182,6 +210,39 @@ function loadSavedGraphicsMode(): GraphicsModeId {
   }
 }
 
+function loadSavedHitFeedback(): HitFeedbackSettings {
+  try {
+    const raw = window.localStorage.getItem(HIT_FEEDBACK_STORAGE_KEY);
+    if (!raw) return DEFAULT_HIT_FEEDBACK;
+    return clampHitFeedback(JSON.parse(raw) as Partial<HitFeedbackSettings>);
+  } catch {
+    return DEFAULT_HIT_FEEDBACK;
+  }
+}
+
+function loadSavedFriends(): SavedFriend[] {
+  try {
+    const raw = window.localStorage.getItem(SOCIAL_FRIENDS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as SavedFriend[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function getOrCreateLocalSocialUid(): string {
+  try {
+    const existing = window.localStorage.getItem(SOCIAL_UID_STORAGE_KEY);
+    if (existing && existing.length >= 4) return existing;
+    const generated = `op_${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(SOCIAL_UID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `op_${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FpsEngine | null>(null);
@@ -201,6 +262,7 @@ export function App() {
   });
 
   const [audioMix, setAudioMix] = useState<AudioMixSettings>(() => loadSavedAudioMix());
+  const [hitFeedback, setHitFeedback] = useState<HitFeedbackSettings>(() => loadSavedHitFeedback());
   const [graphicsMode, setGraphicsMode] = useState<GraphicsModeId>(() => loadSavedGraphicsMode());
   const [career, setCareer] = useState<CareerProfile>(() => loadSavedCareerProfile());
   const [selectedLobbyMode, setSelectedLobbyMode] = useState<LobbyModeId>(() => {
@@ -220,12 +282,27 @@ export function App() {
   const [touchSensitivity, setTouchSensitivity] = useState<number>(DEFAULT_TOUCH_SENSITIVITY);
   const [hudLayout, setHudLayout] = useState<HudLayoutSettings>(() => loadSavedHudLayout());
   const [editingHud, setEditingHud] = useState<boolean>(false);
+  const [selectedHudControl, setSelectedHudControl] = useState<HudControlId | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [multiplayerOpen, setMultiplayerOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
     return Boolean(params.get('room')) && params.get('autostart') !== '1';
   });
+  const [socialOpen, setSocialOpen] = useState<boolean>(false);
+  const [localSocialUid] = useState<string>(() => getOrCreateLocalSocialUid());
+  const [socialConnected, setSocialConnected] = useState<boolean>(false);
+  const [onlineSocialUsers, setOnlineSocialUsers] = useState<OnlineSocialUser[]>([]);
+  const [friends, setFriends] = useState<SavedFriend[]>(() => loadSavedFriends());
+  const [friendRequests, setFriendRequests] = useState<IncomingFriendRequest[]>([]);
+  const [duelChallenges, setDuelChallenges] = useState<IncomingDuelChallenge[]>([]);
+  const [sentFriendIds, setSentFriendIds] = useState<string[]>([]);
+  const [sentChallengeIds, setSentChallengeIds] = useState<string[]>([]);
+  const [socialToast, setSocialToast] = useState<string | null>(null);
+  const socialClientRef = useRef<SocialClient | null>(null);
+  const socialToastTimerRef = useRef<number | null>(null);
+  const careerRef = useRef<CareerProfile>(career);
+  careerRef.current = career;
   const [inviteRoomCode] = useState<string | undefined>(() => {
     if (typeof window === 'undefined') return undefined;
     const raw = new URLSearchParams(window.location.search).get('room');
@@ -245,8 +322,22 @@ export function App() {
   const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const cloudDocExistsRef = useRef<boolean>(false);
+  const justSignedInViaGoogleRef = useRef<boolean>(false);
   const statsSyncTimerRef = useRef<number | null>(null);
   const [, setHudTick] = useState(0);
+
+  const activeSocialUid = firebaseUser?.uid ?? localSocialUid;
+
+  const pushSocialToast = useCallback((message: string) => {
+    setSocialToast(message);
+    if (socialToastTimerRef.current !== null) {
+      window.clearTimeout(socialToastTimerRef.current);
+    }
+    socialToastTimerRef.current = window.setTimeout(() => {
+      setSocialToast(null);
+      socialToastTimerRef.current = null;
+    }, 3400);
+  }, []);
 
   // Subscribe to real Firebase Auth state & load Firestore player profile
   useEffect(() => {
@@ -262,6 +353,8 @@ export function App() {
       setAuthError(null);
       if (user) {
         setAuthStage('checking');
+        const forceNameStep = justSignedInViaGoogleRef.current;
+        justSignedInViaGoogleRef.current = false;
         void loadCloudPlayerProfile(user.uid)
           .then((cloud) => {
             if (cloud) {
@@ -270,7 +363,7 @@ export function App() {
               engineRef.current?.setLobbyCharacter(cloud.characterId);
               engineRef.current?.setLobbyOutfit(cloud.outfitId);
               engineRef.current?.setLobbyWeapon(cloud.primaryWeapon);
-              setAuthStage(cloud.nameConfirmed ? 'ready' : 'name');
+              setAuthStage(cloud.nameConfirmed && !forceNameStep ? 'ready' : 'name');
             } else {
               cloudDocExistsRef.current = false;
               setAuthStage('name');
@@ -306,6 +399,15 @@ export function App() {
       // Ignore storage quota errors
     }
   }, [hudLayout]);
+
+  // Smart HUD Edit Pause: pause background simulation in Offline Solo, keep live in Online Multiplayer
+  useEffect(() => {
+    const activeEdit = editingHud && hud.phase === 'playing';
+    engineRef.current?.setHudEditing(activeEdit);
+    if (!activeEdit) {
+      setSelectedHudControl(null);
+    }
+  }, [editingHud, hud.phase, hud.mode]);
 
   // Persist Career Profile & sync 3D Lobby Hero appearance (plus debounced Firestore stats sync)
   useEffect(() => {
@@ -371,6 +473,25 @@ export function App() {
     }
   }, [audioMix]);
 
+  // Persist & apply custom Hit Marker colors & Critical Headshot SFX
+  useEffect(() => {
+    engineRef.current?.setHeadshotSound(hitFeedback.headshotSound);
+    try {
+      window.localStorage.setItem(HIT_FEEDBACK_STORAGE_KEY, JSON.stringify(hitFeedback));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [hitFeedback]);
+
+  // Persist accepted Friends list locally
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SOCIAL_FRIENDS_STORAGE_KEY, JSON.stringify(friends));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [friends]);
+
   // Persist & apply 5-tier anti-blur Graphics Mode (Low / Normal / Max / Ultra / Advanced)
   useEffect(() => {
     engineRef.current?.setGraphicsMode(graphicsMode);
@@ -422,6 +543,7 @@ export function App() {
       setHud(snapshot);
     });
     engine.setAudioMix(loadSavedAudioMix());
+    engine.setHeadshotSound(loadSavedHitFeedback().headshotSound);
     engine.setGraphicsMode(loadSavedGraphicsMode());
     const initialCareer = loadSavedCareerProfile();
     engine.setLobbyCharacter(initialCareer.characterId);
@@ -434,12 +556,23 @@ export function App() {
     const modeParam = params.get('mode');
     const roomParam = params.get('room');
     const nameParam = params.get('name');
+    const previewVictory = params.get('previewVictory');
 
-    if (params.get('autostart') === '1' && modeParam === 'mp') {
-      engine.joinMultiplayerRoom(
-        sanitizeRoomCode(roomParam ?? 'GLOBAL-TDM'),
-        sanitizePlayerName(nameParam ?? 'Operative'),
+    if (params.get('autostart') === '1' && (previewVictory === 'duel' || previewVictory === 'tdm')) {
+      engine.previewVictoryScreen(
+        previewVictory,
+        sanitizePlayerName(nameParam ?? initialCareer.callsign),
       );
+    } else if (params.get('autostart') === '1' && (modeParam === 'mp' || modeParam === 'duel')) {
+      const code = sanitizeRoomCode(
+        roomParam ?? (modeParam === 'duel' ? 'DUEL-ARENA' : 'GLOBAL-TDM'),
+      );
+      engine.joinMultiplayerRoom(code, sanitizePlayerName(nameParam ?? initialCareer.callsign), {
+        roomType: modeParam === 'duel' || code.startsWith('DUEL-') ? 'duel_1v1' : 'tdm',
+        characterId: initialCareer.characterId,
+        outfitId: initialCareer.outfitId,
+        weaponId: initialCareer.primaryWeapon,
+      });
     } else {
       if (Number.isFinite(waveParam) && waveParam >= 1) {
         engine.startAtWave(waveParam);
@@ -478,6 +611,10 @@ export function App() {
           setSettingsOpen(false);
           return;
         }
+        if (socialOpen) {
+          setSocialOpen(false);
+          return;
+        }
         if (multiplayerOpen) {
           setMultiplayerOpen(false);
           return;
@@ -491,7 +628,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [settingsOpen, multiplayerOpen]);
+  }, [settingsOpen, multiplayerOpen, socialOpen]);
 
   const handleLoadingComplete = useCallback(() => {
     setLoadingDone(true);
@@ -545,30 +682,47 @@ export function App() {
     }
   }, [career.primaryWeapon]);
 
-  const handleJoinMultiplayer = useCallback((roomCode: string, playerName: string) => {
-    setEditingHud(false);
-    setSettingsOpen(false);
-    setMultiplayerOpen(false);
-    const cleanRoom = sanitizeRoomCode(roomCode);
-    const cleanName = sanitizePlayerName(playerName);
-    setActiveRoomCode(cleanRoom);
-    setSelectedLobbyMode('multiplayer');
-    lastTrackedStatsRef.current = { kills: 0, headshots: 0 };
-    setCareer((c) =>
-      recordCareerMatchDelta(
-        { ...c, callsign: cleanName },
-        { killsAdded: 0, headshotsAdded: 0, waveReached: 1, matchStarted: true },
-      ),
-    );
-    engineRef.current?.selectWeapon(career.primaryWeapon);
-    engineRef.current?.joinMultiplayerRoom(cleanRoom, cleanName);
-    if (probeDeviceIsMobile()) {
-      const orientation = screen.orientation as unknown as {
-        lock?: (mode: string) => Promise<void>;
-      };
-      orientation?.lock?.('landscape')?.catch?.(() => {});
-    }
-  }, [career.primaryWeapon]);
+  const handleJoinMultiplayer = useCallback(
+    (roomCode: string, playerName: string, forcedRoomType?: 'tdm' | 'duel_1v1') => {
+      setEditingHud(false);
+      setSettingsOpen(false);
+      setMultiplayerOpen(false);
+      setSocialOpen(false);
+      const cleanRoom = sanitizeRoomCode(roomCode);
+      const cleanName = sanitizePlayerName(playerName);
+      const roomType: 'tdm' | 'duel_1v1' =
+        forcedRoomType ?? (cleanRoom.startsWith('DUEL-') ? 'duel_1v1' : 'tdm');
+      setActiveRoomCode(cleanRoom);
+      setSelectedLobbyMode('multiplayer');
+      lastTrackedStatsRef.current = { kills: 0, headshots: 0 };
+      const snap = careerRef.current;
+      setCareer((c) =>
+        recordCareerMatchDelta(
+          { ...c, callsign: cleanName },
+          { killsAdded: 0, headshotsAdded: 0, waveReached: 1, matchStarted: true },
+        ),
+      );
+      engineRef.current?.selectWeapon(snap.primaryWeapon);
+      engineRef.current?.joinMultiplayerRoom(cleanRoom, cleanName, {
+        roomType,
+        characterId: snap.characterId,
+        outfitId: snap.outfitId,
+        weaponId: snap.primaryWeapon,
+      });
+      if (probeDeviceIsMobile()) {
+        const orientation = screen.orientation as unknown as {
+          lock?: (mode: string) => Promise<void>;
+        };
+        orientation?.lock?.('landscape')?.catch?.(() => {});
+      }
+    },
+    [],
+  );
+
+  const handleStartQuickDuel1v1 = useCallback(() => {
+    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+    handleJoinMultiplayer(`DUEL-${suffix}`, careerRef.current.callsign, 'duel_1v1');
+  }, [handleJoinMultiplayer]);
 
   const handleStartSelectedMode = useCallback(() => {
     if (selectedLobbyMode === 'multiplayer') {
@@ -577,6 +731,90 @@ export function App() {
       handleStart();
     }
   }, [selectedLobbyMode, activeRoomCode, career.callsign, handleJoinMultiplayer, handleStart]);
+
+  // Connect real-time /ws/social once player enters the Lobby (tracks online players, friend requests & 1v1 Red Cage challenges)
+  useEffect(() => {
+    if (!loadingDone || authStage !== 'ready') return;
+    const client = new SocialClient({
+      onConnectionChange: (connected) => setSocialConnected(connected),
+      onOnlineList: (users) => setOnlineSocialUsers(users),
+      onFriendRequestReceived: (req) => {
+        setFriendRequests((prev) =>
+          prev.some((r) => r.fromUserId === req.fromUserId) ? prev : [req, ...prev],
+        );
+      },
+      onFriendRequestSent: (toUserId, toName) => {
+        setSentFriendIds((prev) => (prev.includes(toUserId) ? prev : [...prev, toUserId]));
+        pushSocialToast(`Friend request sent to ${toName}`);
+      },
+      onFriendAccepted: (friend) => {
+        setFriends((prev) => {
+          const rest = prev.filter((f) => f.userId !== friend.userId);
+          return [friend, ...rest];
+        });
+        setFriendRequests((prev) => prev.filter((r) => r.fromUserId !== friend.userId));
+        setSentFriendIds((prev) => prev.filter((id) => id !== friend.userId));
+        pushSocialToast(`${friend.name} is now your Squad Friend!`);
+      },
+      onDuelChallengeReceived: (challenge) => {
+        setDuelChallenges((prev) =>
+          prev.some((c) => c.fromUserId === challenge.fromUserId) ? prev : [challenge, ...prev],
+        );
+      },
+      onDuelChallengeSent: (toUserId, toName) => {
+        setSentChallengeIds((prev) => (prev.includes(toUserId) ? prev : [...prev, toUserId]));
+        pushSocialToast(`1v1 Red Cage challenge sent to ${toName}!`);
+      },
+      onDuelStart: (roomCode, opponentName) => {
+        setDuelChallenges([]);
+        setSentChallengeIds([]);
+        pushSocialToast(`1v1 Red Cage vs ${opponentName} — Entering Cage!`);
+        handleJoinMultiplayer(roomCode, careerRef.current.callsign, 'duel_1v1');
+      },
+      onToast: (message) => pushSocialToast(message),
+    });
+    socialClientRef.current = client;
+    client.connect({
+      userId: activeSocialUid,
+      name: careerRef.current.callsign,
+      characterId: careerRef.current.characterId,
+      outfitId: careerRef.current.outfitId,
+      weaponId: careerRef.current.primaryWeapon,
+      status: 'lobby',
+    });
+
+    return () => {
+      client.disconnect();
+      if (socialClientRef.current === client) {
+        socialClientRef.current = null;
+      }
+    };
+  }, [loadingDone, authStage, activeSocialUid, handleJoinMultiplayer, pushSocialToast]);
+
+  // Keep live social presence synced with Lobby clothes, callsign, weapon & in-match status
+  useEffect(() => {
+    const status: SocialStatus =
+      hud.phase === 'playing' && hud.mode === 'multiplayer'
+        ? hud.multiplayer.roomType === 'duel_1v1'
+          ? 'in_duel'
+          : 'in_tdm'
+        : 'lobby';
+    socialClientRef.current?.updateProfile({
+      name: career.callsign,
+      characterId: career.characterId,
+      outfitId: career.outfitId,
+      weaponId: career.primaryWeapon,
+      status,
+    });
+  }, [
+    career.callsign,
+    career.characterId,
+    career.outfitId,
+    career.primaryWeapon,
+    hud.phase,
+    hud.mode,
+    hud.multiplayer.roomType,
+  ]);
 
   const handleSelectCharacter = useCallback(
     (characterId: LobbyCharacterId) => {
@@ -628,14 +866,19 @@ export function App() {
   const handleGoogleLogin = useCallback(async () => {
     setAuthBusy(true);
     setAuthError(null);
+    justSignedInViaGoogleRef.current = true;
     try {
-      await signInWithGoogleAccount();
+      const user = await signInWithGoogleAccount();
+      setFirebaseUser(user);
+      // Ensure even re-selecting the same Google account advances smoothly to Name Confirmation
+      setAuthStage('name');
     } catch (err) {
+      justSignedInViaGoogleRef.current = false;
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      if (msg.includes('popup-closed-by-user')) {
-        setAuthError('Sign-in popup was closed. Please try again or continue as Guest.');
+      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+        setAuthError('Google account picker was closed. Tap Quick Login again to select an account.');
       } else if (msg.includes('popup-blocked')) {
-        setAuthError('Browser blocked the Google sign-in popup. Allow popups or use Guest Operative.');
+        setAuthError('Browser blocked the Google account picker popup. Allow popups or use Guest Operative.');
       } else {
         setAuthError('Unable to complete Google Sign-In right now. Try again or continue as Guest.');
       }
@@ -819,22 +1062,19 @@ export function App() {
 
   const handleResetHudLayout = useCallback(() => {
     setHudLayout(DEFAULT_HUD_LAYOUT);
+    setSelectedHudControl(null);
   }, []);
 
-  const handleDragHudOffset = useCallback(
-    (slot: 'joystick' | 'actions' | 'weapons' | 'vitals', next: HudOffset) => {
-      setHudLayout((prev) =>
-        clampHudLayout({
-          ...prev,
-          offsets: {
-            ...prev.offsets,
-            [slot]: next,
-          },
-        }),
-      );
+  const handleUpdateHudControl = useCallback(
+    (id: HudControlId, patch: Partial<HudControlConfig>) => {
+      setHudLayout((prev) => updateSingleHudControl(prev, id, patch));
     },
     [],
   );
+
+  const handleResetSingleHudControl = useCallback((id: HudControlId) => {
+    setHudLayout((prev) => resetSingleHudControl(prev, id));
+  }, []);
 
   const handleRestoreHudVisibility = useCallback(() => {
     setHudLayout((prev) => ({ ...prev, visible: true }));
@@ -853,6 +1093,60 @@ export function App() {
     }
   }, [hud.phase, touchEnabled, editingHud, isPortraitBlocked]);
 
+  const handleChangeHitFeedback = useCallback((next: HitFeedbackSettings) => {
+    const clamped = clampHitFeedback(next);
+    setHitFeedback(clamped);
+    engineRef.current?.setHeadshotSound(clamped.headshotSound);
+  }, []);
+
+  const handlePreviewHeadshotSound = useCallback((sound: HeadshotSoundId) => {
+    engineRef.current?.previewHeadshotSound(sound);
+  }, []);
+
+  const handleSendRoomChat = useCallback((text: string) => {
+    engineRef.current?.sendRoomChat(text);
+  }, []);
+
+  const handleDuelRematch = useCallback(() => {
+    engineRef.current?.requestDuelRematch();
+  }, []);
+
+  const handleTdmRematch = useCallback(() => {
+    engineRef.current?.requestTdmRematch();
+  }, []);
+
+  const handleSendFriendRequest = useCallback((toUserId: string) => {
+    socialClientRef.current?.sendFriendRequest(toUserId);
+  }, []);
+
+  const handleRespondFriendRequest = useCallback(
+    (req: IncomingFriendRequest, accept: boolean) => {
+      socialClientRef.current?.respondFriendRequest(req.fromUserId, req.fromName, accept);
+      setFriendRequests((prev) => prev.filter((r) => r.fromUserId !== req.fromUserId));
+    },
+    [],
+  );
+
+  const handleSendDuelChallenge = useCallback((toUserId: string) => {
+    socialClientRef.current?.sendDuelChallenge(toUserId);
+  }, []);
+
+  const handleRespondDuelChallenge = useCallback(
+    (challenge: IncomingDuelChallenge, accept: boolean) => {
+      socialClientRef.current?.respondDuelChallenge(
+        challenge.fromUserId,
+        challenge.roomCode,
+        accept,
+      );
+      setDuelChallenges((prev) => prev.filter((c) => c.id !== challenge.id));
+    },
+    [],
+  );
+
+  const handleRemoveFriend = useCallback((friendUserId: string) => {
+    setFriends((prev) => prev.filter((f) => f.userId !== friendUserId));
+  }, []);
+
   const handleSyncHud = useCallback(() => {
     setHudTick((n) => n + 1);
   }, []);
@@ -866,16 +1160,20 @@ export function App() {
         ref={mountRef}
         data-testid="fps-canvas-mount"
         onClick={handleCanvasClick}
-        className="fixed inset-0 w-full h-full"
+        className="fixed inset-0 w-full h-full touch-none"
       />
 
-      {/* Gameplay HUD (BGMI Compass, Minimap, Weapon Deck, Medkit & Frag Grenade, TDM Scoreboard) */}
+      {/* Gameplay HUD (BGMI Compass, Minimap, Weapon Deck, Medkit & Frag Grenade, TDM & 1v1 Scoreboard, Quick Chat) */}
       <GameHud
         hud={hud}
         touchEnabled={touchEnabled}
         muted={audioMix.muted}
         hudLayout={hudLayout}
+        hitFeedback={hitFeedback}
         editingHud={editingHud}
+        selectedControl={selectedHudControl}
+        onSelectControl={setSelectedHudControl}
+        onUpdateControl={handleUpdateHudControl}
         onToggleTouch={handleToggleTouch}
         onToggleMute={handleToggleMute}
         onToggleHudEdit={handleToggleHudEdit}
@@ -886,7 +1184,38 @@ export function App() {
         onThrowGrenade={handleThrowGrenade}
         onUseMedkit={handleUseMedkit}
         onSkipTutorial={handleSkipTutorial}
-        onDragOffset={handleDragHudOffset}
+        onSendChat={handleSendRoomChat}
+      />
+
+      {/* 1v1 5-Round Red Cage Animated Overlays (5s Cage Countdown, FIGHT!, 1-0 Score Pop, Victory Particles & Rank Badge) */}
+      <DuelOverlay
+        visible={hud.phase === 'playing' && hud.mode === 'multiplayer' && hud.multiplayer.roomType === 'duel_1v1'}
+        roomCode={hud.multiplayer.roomCode}
+        selfTeam={hud.multiplayer.team}
+        playerKills={hud.zombieKills}
+        playerHeadshots={hud.headshots}
+        career={career}
+        duel={hud.multiplayer.duel}
+        onRematch={handleDuelRematch}
+        onLeaveToLobby={handleLeaveMultiplayer}
+      />
+
+      {/* Team Deathmatch Victory / Defeat Celebration (Particles, Animated Rank Badge, MVP & Rematch) */}
+      <TdmVictoryOverlay
+        visible={
+          hud.phase === 'playing' &&
+          hud.mode === 'multiplayer' &&
+          hud.multiplayer.roomType === 'tdm' &&
+          hud.multiplayer.tdmVictory.active
+        }
+        roomCode={hud.multiplayer.roomCode}
+        selfTeam={hud.multiplayer.team}
+        playerKills={hud.zombieKills}
+        playerHeadshots={hud.headshots}
+        career={career}
+        tdmVictory={hud.multiplayer.tdmVictory}
+        onRematch={handleTdmRematch}
+        onLeaveToLobby={handleLeaveMultiplayer}
       />
 
       {/* Multi-Touch Mobile Controls Overlay (auto-enabled on phones, hidden on PC unless toggled) */}
@@ -900,16 +1229,23 @@ export function App() {
           isReloading={hud.isReloading}
           hudLayout={hudLayout}
           editingHud={editingHud}
+          selectedControl={selectedHudControl}
+          onSelectControl={setSelectedHudControl}
+          onUpdateControl={handleUpdateHudControl}
           onSyncHud={handleSyncHud}
-          onDragOffset={handleDragHudOffset}
         />
       )}
 
-      {/* Interactive HUD Controls Editor Bar */}
+      {/* Interactive Single-Button & Global HUD Controls Editor */}
       <HudCustomizeModal
         open={hud.phase === 'playing' && editingHud && !isPortraitBlocked}
+        mode={hud.mode}
         layout={hudLayout}
         touchEnabled={touchEnabled}
+        selectedControl={selectedHudControl}
+        onSelectControl={setSelectedHudControl}
+        onUpdateControl={handleUpdateHudControl}
+        onResetSingleControl={handleResetSingleHudControl}
         onChangeLayout={handleChangeHudLayout}
         onResetLayout={handleResetHudLayout}
         onToggleTouch={handleToggleTouch}
@@ -917,40 +1253,55 @@ export function App() {
       />
 
       {/* BGMI 3D Character Lobby (Title Phase — visible once Loading + Login + Name Confirmation complete) */}
-      {loadingDone && authStage === 'ready' && hud.phase === 'title' && !settingsOpen && !multiplayerOpen && (
-        <BgmiLobby
-          career={career}
-          selectedMode={selectedLobbyMode}
-          activeRoomCode={activeRoomCode}
-          touchEnabled={touchEnabled}
-          isGoogleSignedIn={Boolean(firebaseUser)}
-          accountEmail={firebaseUser?.email ?? null}
-          onSelectMode={setSelectedLobbyMode}
-          onStartSelectedMode={handleStartSelectedMode}
-          onStartTutorial={handleStartTutorial}
-          onOpenMultiplayerRooms={() => {
-            setSettingsOpen(false);
-            setMultiplayerOpen(true);
-          }}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onSelectCharacter={handleSelectCharacter}
-          onSelectOutfit={handleSelectOutfit}
-          onSelectPrimaryWeapon={handleSelectPrimaryWeapon}
-          onUpdateCallsign={handleUpdateCallsign}
-          onRotateHero={handleRotateHero}
-          onLinkGoogleAccount={() => void handleGoogleLogin()}
-          onSignOutAccount={() => void handleSignOutAccount()}
-        />
-      )}
+      {loadingDone &&
+        authStage === 'ready' &&
+        hud.phase === 'title' &&
+        !settingsOpen &&
+        !multiplayerOpen &&
+        !socialOpen && (
+          <BgmiLobby
+            career={career}
+            selectedMode={selectedLobbyMode}
+            activeRoomCode={activeRoomCode}
+            touchEnabled={touchEnabled}
+            isGoogleSignedIn={Boolean(firebaseUser)}
+            accountEmail={firebaseUser?.email ?? null}
+            socialOnlineCount={onlineSocialUsers.length}
+            pendingSocialCount={friendRequests.length + duelChallenges.length}
+            onSelectMode={setSelectedLobbyMode}
+            onStartSelectedMode={handleStartSelectedMode}
+            onStartQuickDuel1v1={handleStartQuickDuel1v1}
+            onStartTutorial={handleStartTutorial}
+            onOpenMultiplayerRooms={() => {
+              setSettingsOpen(false);
+              setSocialOpen(false);
+              setMultiplayerOpen(true);
+            }}
+            onOpenSocialHub={() => {
+              setSettingsOpen(false);
+              setMultiplayerOpen(false);
+              setSocialOpen(true);
+            }}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onSelectCharacter={handleSelectCharacter}
+            onSelectOutfit={handleSelectOutfit}
+            onSelectPrimaryWeapon={handleSelectPrimaryWeapon}
+            onUpdateCallsign={handleUpdateCallsign}
+            onRotateHero={handleRotateHero}
+            onLinkGoogleAccount={() => void handleGoogleLogin()}
+            onSignOutAccount={() => void handleSignOutAccount()}
+          />
+        )}
 
       {/* Settings Modal, Pause Menu & Game Over Modal */}
-      {loadingDone && authStage === 'ready' && !multiplayerOpen && (
+      {loadingDone && authStage === 'ready' && !multiplayerOpen && !socialOpen && (
         <TitleAndPauseModals
           hud={hud}
           touchEnabled={touchEnabled}
           detectedDevice={detectedIsMobile ? 'mobile' : 'pc'}
           audioMix={audioMix}
           graphicsMode={graphicsMode}
+          hitFeedback={hitFeedback}
           touchSensitivity={touchSensitivity}
           hudLayout={hudLayout}
           settingsOpen={settingsOpen}
@@ -971,6 +1322,8 @@ export function App() {
           onToggleTouch={handleToggleTouch}
           onToggleMute={handleToggleMute}
           onChangeGraphicsMode={setGraphicsMode}
+          onChangeHitFeedback={handleChangeHitFeedback}
+          onPreviewHeadshotSound={handlePreviewHeadshotSound}
           onChangeSfxVolume={handleChangeSfxVolume}
           onChangeMusicVolume={handleChangeMusicVolume}
           onOpenHudEditor={handleOpenHudEditorFromPause}
@@ -987,8 +1340,44 @@ export function App() {
           confirmedPlayerName={career.callsign}
           initialRoomCode={inviteRoomCode}
           connectionError={hud.multiplayer.errorMessage}
-          onJoinRoom={handleJoinMultiplayer}
+          onJoinRoom={(code, name) => handleJoinMultiplayer(code, name)}
           onClose={() => setMultiplayerOpen(false)}
+        />
+      )}
+
+      {/* Real-Time Friends & 1v1 Red Cage Hub Modal */}
+      {loadingDone && authStage === 'ready' && hud.phase === 'title' && (
+        <SocialFriendsModal
+          open={socialOpen}
+          selfUserId={activeSocialUid}
+          selfName={career.callsign}
+          connected={socialConnected}
+          onlineUsers={onlineSocialUsers}
+          friends={friends}
+          friendRequests={friendRequests}
+          duelChallenges={duelChallenges}
+          sentFriendIds={sentFriendIds}
+          sentChallengeIds={sentChallengeIds}
+          onClose={() => setSocialOpen(false)}
+          onSendFriendRequest={handleSendFriendRequest}
+          onRespondFriendRequest={handleRespondFriendRequest}
+          onSendDuelChallenge={handleSendDuelChallenge}
+          onRespondDuelChallenge={handleRespondDuelChallenge}
+          onRemoveFriend={handleRemoveFriend}
+          onQuickCreateDuelRoom={handleStartQuickDuel1v1}
+        />
+      )}
+
+      {/* Global Incoming Friend Request & 1v1 Red Cage Challenge Notification Banner */}
+      {loadingDone && authStage === 'ready' && hud.phase === 'title' && !socialOpen && (
+        <SocialInviteToast
+          challenge={duelChallenges[0] ?? null}
+          friendRequest={friendRequests[0] ?? null}
+          toastText={socialToast}
+          onAcceptDuel={(c) => handleRespondDuelChallenge(c, true)}
+          onDeclineDuel={(c) => handleRespondDuelChallenge(c, false)}
+          onAcceptFriend={(req) => handleRespondFriendRequest(req, true)}
+          onDeclineFriend={(req) => handleRespondFriendRequest(req, false)}
         />
       )}
 
@@ -999,6 +1388,8 @@ export function App() {
           initialName={career.callsign}
           selectedCharacter={career.characterId}
           authEmail={firebaseUser?.email ?? null}
+          authDisplayName={firebaseUser?.displayName ?? null}
+          authPhotoUrl={firebaseUser?.photoURL ?? null}
           isGoogleUser={Boolean(firebaseUser)}
           authBusy={authBusy}
           authError={authError}

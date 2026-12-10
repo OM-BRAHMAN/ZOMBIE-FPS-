@@ -2,8 +2,11 @@ import {
   clampAudioMix,
   computeEffectiveBusGain,
   DEFAULT_AUDIO_MIX,
+  DEFAULT_HIT_FEEDBACK,
+  sanitizeHeadshotSoundId,
   WEAPON_CONFIGS,
   type AudioMixSettings,
+  type HeadshotSoundId,
   type WeaponId,
 } from './fpsRules';
 
@@ -17,6 +20,7 @@ export class FpsAudioEngine {
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Set<string>();
   private mix: AudioMixSettings = { ...DEFAULT_AUDIO_MIX };
+  private headshotSound: HeadshotSoundId = DEFAULT_HIT_FEEDBACK.headshotSound;
 
   private musicActive = false;
   private musicTimerId: number | null = null;
@@ -45,6 +49,21 @@ export class FpsAudioEngine {
     } else if (this.musicActive && this.ctx && this.ctx.state === 'running') {
       this.startMusicLoop();
     }
+  }
+
+  public setHeadshotSound(id: HeadshotSoundId): void {
+    this.headshotSound = sanitizeHeadshotSoundId(id);
+  }
+
+  public playHeadshotPreview(id?: HeadshotSoundId): void {
+    const soundId = id ? sanitizeHeadshotSoundId(id) : this.headshotSound;
+    this.ensureContext(true);
+    if (soundId === 'silent') {
+      // Subtle body thump preview when Visual Only is selected
+      this.playZombieHit(false);
+      return;
+    }
+    this.playZombieHitWithPreset(true, soundId);
   }
 
   public setMusicActive(active: boolean): void {
@@ -330,10 +349,16 @@ export class FpsAudioEngine {
   }
 
   public playZombieHit(headshot: boolean): void {
+    this.playZombieHitWithPreset(headshot, this.headshotSound);
+  }
+
+  private playZombieHitWithPreset(headshot: boolean, preset: HeadshotSoundId): void {
     const target = this.getSfxTarget();
     if (!target) return;
     const { ctx, bus } = target;
     const now = ctx.currentTime;
+
+    // Base impact thud
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
@@ -346,18 +371,117 @@ export class FpsAudioEngine {
     osc.start(now);
     osc.stop(now + 0.09);
 
-    if (headshot) {
+    if (!headshot || preset === 'silent') return;
+
+    if (preset === 'classic') {
       const ping = ctx.createOscillator();
       const pg = ctx.createGain();
       ping.type = 'sine';
       ping.frequency.setValueAtTime(1180, now);
       ping.frequency.exponentialRampToValueAtTime(740, now + 0.11);
-      pg.gain.setValueAtTime(0.22, now);
+      pg.gain.setValueAtTime(0.24, now);
       pg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
       ping.connect(pg);
       pg.connect(bus);
       ping.start(now);
       ping.stop(now + 0.12);
+      return;
+    }
+
+    if (preset === 'helmet_dink') {
+      // Iconic steel helmet metallic double-ring + bright transient click
+      const partials = [
+        { freq: 2480, end: 1860, dur: 0.14, amp: 0.22, type: 'triangle' as OscillatorType, delay: 0 },
+        { freq: 3720, end: 2940, dur: 0.11, amp: 0.15, type: 'sine' as OscillatorType, delay: 0.012 },
+      ];
+      partials.forEach((p) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = p.type;
+        const t = now + p.delay;
+        o.frequency.setValueAtTime(p.freq, t);
+        o.frequency.exponentialRampToValueAtTime(p.end, t + p.dur);
+        g.gain.setValueAtTime(p.amp, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + p.dur + 0.01);
+        o.connect(g);
+        g.connect(bus);
+        o.start(t);
+        o.stop(t + p.dur + 0.015);
+      });
+      return;
+    }
+
+    if (preset === 'crunch') {
+      // Filtered white-noise bone crack + punchy mid-snap
+      const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * 0.12));
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.5);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1950, now);
+      filter.frequency.exponentialRampToValueAtTime(620, now + 0.11);
+      filter.Q.value = 1.9;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.42, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      noise.connect(filter);
+      filter.connect(ng);
+      ng.connect(bus);
+      noise.start(now);
+
+      const snap = ctx.createOscillator();
+      const sg = ctx.createGain();
+      snap.type = 'sawtooth';
+      snap.frequency.setValueAtTime(520, now);
+      snap.frequency.exponentialRampToValueAtTime(140, now + 0.085);
+      sg.gain.setValueAtTime(0.2, now);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      snap.connect(sg);
+      sg.connect(bus);
+      snap.start(now);
+      snap.stop(now + 0.095);
+      return;
+    }
+
+    if (preset === 'bell') {
+      // Bright harmonic esports bell chime (D6 + A6)
+      [1174.66, 1760.0].forEach((freq, idx) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        const t = now + idx * 0.025;
+        o.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(idx === 0 ? 0.24 : 0.18, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        o.connect(g);
+        g.connect(bus);
+        o.start(t);
+        o.stop(t + 0.23);
+      });
+      return;
+    }
+
+    if (preset === 'arcade') {
+      // Punchy rising laser crit chime
+      const notes = [880, 1318.5, 1975.5];
+      notes.forEach((freq, idx) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = idx === 2 ? 'sine' : 'triangle';
+        const t = now + idx * 0.032;
+        o.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.18, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+        o.connect(g);
+        g.connect(bus);
+        o.start(t);
+        o.stop(t + 0.12);
+      });
     }
   }
 
@@ -542,6 +666,102 @@ export class FpsAudioEngine {
       gain.connect(bus);
       osc.start(t);
       osc.stop(t + 0.17);
+    });
+  }
+
+  public playCageTick(secondsLeft: number): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    const baseFreq = secondsLeft <= 1 ? 1046.5 : secondsLeft <= 2 ? 880 : 660;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.82, now + 0.11);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain);
+    gain.connect(bus);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  public playCageOpen(): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    // Heavy laser barrier power-down + metallic gate drop + battle horn
+    const sweep = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sweep.type = 'sawtooth';
+    sweep.frequency.setValueAtTime(740, now);
+    sweep.frequency.exponentialRampToValueAtTime(92, now + 0.34);
+    sg.gain.setValueAtTime(0.24, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    sweep.connect(sg);
+    sg.connect(bus);
+    sweep.start(now);
+    sweep.stop(now + 0.38);
+
+    [523.25, 783.99, 1046.5].forEach((freq, idx) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'triangle';
+      const t = now + 0.04 + idx * 0.045;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      o.connect(g);
+      g.connect(bus);
+      o.start(t);
+      o.stop(t + 0.24);
+    });
+  }
+
+  public playRoundBanner(won: boolean): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    const notes = won ? [523.25, 659.25, 783.99, 1046.5] : [392.0, 349.23, 293.66];
+    notes.forEach((freq, idx) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = won ? 'triangle' : 'sawtooth';
+      const t = now + idx * 0.07;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(won ? 0.2 : 0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      o.connect(g);
+      g.connect(bus);
+      o.start(t);
+      o.stop(t + 0.3);
+    });
+  }
+
+  public playMatchVictory(won: boolean): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    const chord = won
+      ? [523.25, 659.25, 783.99, 1046.5, 1318.5]
+      : [329.63, 293.66, 261.63, 196.0];
+    chord.forEach((freq, idx) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = won ? 'triangle' : 'sawtooth';
+      const t = now + idx * 0.09;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(won ? 0.24 : 0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+      o.connect(g);
+      g.connect(bus);
+      o.start(t);
+      o.stop(t + 0.58);
     });
   }
 

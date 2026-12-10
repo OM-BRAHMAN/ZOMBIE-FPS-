@@ -26,9 +26,6 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
-
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -98,7 +95,9 @@ export interface CloudPlayerProfile extends CareerProfile {
 }
 
 export async function signInWithGoogleAccount(): Promise<User> {
-  const cred = await signInWithPopup(auth, googleProvider);
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider);
   return cred.user;
 }
 

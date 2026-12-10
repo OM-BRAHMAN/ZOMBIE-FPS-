@@ -1,9 +1,13 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getOutfitPreset, type LobbyCharacterId, type OutfitId } from './fpsRules';
 import type { RemotePlayerState, TeamId } from './multiplayerClient';
 
 export interface RemoteSoldierRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  fallbackVisual: THREE.Group;
+  modelMount: THREE.Group;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
   gunPivot: THREE.Group;
@@ -17,6 +21,31 @@ export interface RemoteSoldierRig {
   walkPhase: number;
   lastHpDrawn: number;
   lastNameDrawn: string;
+  outfitId: OutfitId;
+  characterId: LobbyCharacterId;
+}
+
+const _remoteGltfLoader = new GLTFLoader();
+let _cachedSoldierScene: THREE.Group | null = null;
+let _soldierLoadPromise: Promise<THREE.Group | null> | null = null;
+
+function loadSharedSoldierTemplate(): Promise<THREE.Group | null> {
+  if (_cachedSoldierScene) return Promise.resolve(_cachedSoldierScene);
+  if (_soldierLoadPromise) return _soldierLoadPromise;
+  _soldierLoadPromise = new Promise((resolve) => {
+    _remoteGltfLoader.load(
+      '/assets/models/characters/3rd_person_model.glb',
+      (gltf) => {
+        _cachedSoldierScene = gltf.scene;
+        resolve(_cachedSoldierScene);
+      },
+      undefined,
+      () => {
+        resolve(null);
+      },
+    );
+  });
+  return _soldierLoadPromise;
 }
 
 function drawNameplate(
@@ -25,30 +54,35 @@ function drawNameplate(
   team: TeamId,
   hp: number,
   maxHp: number,
+  outfitName: string,
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // Dark translucent pill frame
-  ctx.fillStyle = 'rgba(10, 14, 20, 0.78)';
-  ctx.fillRect(10, 8, canvas.width - 20, 56);
+  // Dark translucent tactical frame
+  ctx.fillStyle = 'rgba(10, 14, 20, 0.82)';
+  ctx.fillRect(8, 6, canvas.width - 16, 60);
   ctx.strokeStyle = team === 'red' ? '#f87171' : '#60a5fa';
   ctx.lineWidth = 3;
-  ctx.strokeRect(10, 8, canvas.width - 20, 56);
+  ctx.strokeRect(8, 6, canvas.width - 16, 60);
 
-  // Player name
-  ctx.font = '700 22px Chakra Petch, sans-serif';
+  // Player name + lobby outfit tag
+  ctx.font = '700 20px Chakra Petch, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = team === 'red' ? '#fecaca' : '#bfdbfe';
-  ctx.fillText(name, canvas.width / 2, 28);
+  ctx.fillText(name, canvas.width / 2, 23);
+
+  ctx.font = '600 11px JetBrains Mono, monospace';
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillText(outfitName.toUpperCase(), canvas.width / 2, 39);
 
   // Live HP bar
-  const barX = 24;
-  const barY = 46;
-  const barW = canvas.width - 48;
-  const barH = 10;
+  const barX = 22;
+  const barY = 50;
+  const barW = canvas.width - 44;
+  const barH = 9;
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
   ctx.fillRect(barX, barY, barW, barH);
   const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
@@ -57,12 +91,13 @@ function drawNameplate(
 }
 
 /**
- * Creates a BGMI-style 3D tactical soldier avatar (Level-3 helmet, tactical vest, backpack,
- * weapon, team accents, contact shadow, nameplate sprite, and exact head/body hitboxes).
+ * Creates a 3D online player avatar wearing the EXACT Lobby Character & Outfit clothes
+ * (same uniform, tactical vest, helmet, accent strips, visor, and GLB soldier model synced from Lobby!).
  */
 export function createRemoteSoldierRig(
   player: RemotePlayerState,
   shadowTex: THREE.Texture,
+  isSoftwareGl = false,
 ): RemoteSoldierRig {
   const root = new THREE.Group();
   root.position.set(player.x, player.y, player.z);
@@ -70,30 +105,49 @@ export function createRemoteSoldierRig(
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
 
-  const teamHex = player.team === 'red' ? 0xdc2626 : 0x2563eb;
-  const armorMat = new THREE.MeshStandardMaterial({
-    color: 0x2b3036,
-    roughness: 0.65,
-    metalness: 0.22,
-  });
+  const outfit = getOutfitPreset(player.outfitId);
+  const isDiesel = player.characterId === 'diesel_fbx';
+  const teamHex = player.team === 'red' ? 0xef4444 : 0x3b82f6;
+
+  // Fallback / Immediate Synced Lobby-Outfit 3D Soldier Visual
+  const fallbackVisual = new THREE.Group();
+  bodyPivot.add(fallbackVisual);
+
   const uniformMat = new THREE.MeshStandardMaterial({
-    color: player.team === 'red' ? 0x4b3532 : 0x2f3c4c,
-    roughness: 0.85,
-    metalness: 0.06,
+    color: outfit.uniformHex,
+    roughness: 0.78,
+    metalness: 0.08,
   });
-  const teamMat = new THREE.MeshStandardMaterial({
-    color: teamHex,
-    roughness: 0.45,
-    metalness: 0.25,
+  const armorMat = new THREE.MeshStandardMaterial({
+    color: outfit.armorHex,
+    roughness: 0.56,
+    metalness: 0.28,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: outfit.accentHex,
+    roughness: 0.36,
+    metalness: 0.42,
   });
   const helmetMat = new THREE.MeshStandardMaterial({
-    color: 0x20262b,
-    roughness: 0.42,
+    color: outfit.helmetHex,
+    roughness: 0.4,
     metalness: 0.48,
+  });
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: outfit.visorHex,
+    emissive: outfit.visorHex,
+    emissiveIntensity: 0.35,
+    roughness: 0.2,
+    metalness: 0.65,
+  });
+  const teamRingMat = new THREE.MeshBasicMaterial({
+    color: teamHex,
+    transparent: true,
+    opacity: 0.85,
   });
   const skinMat = new THREE.MeshStandardMaterial({
     color: 0xc99c7a,
-    roughness: 0.78,
+    roughness: 0.76,
     metalness: 0.02,
   });
   const gunMat = new THREE.MeshStandardMaterial({
@@ -102,51 +156,109 @@ export function createRemoteSoldierRig(
     metalness: 0.78,
   });
 
-  // Legs (articulated for stride animation)
-  const legGeo = new THREE.BoxGeometry(0.18, 0.76, 0.2);
+  const bulkX = isDiesel ? 1.12 : 1.0;
+
+  // Articulated legs wearing Lobby outfit pants
+  const legGeo = new THREE.BoxGeometry(0.18 * bulkX, 0.76, 0.2);
   const leftLeg = new THREE.Mesh(legGeo, uniformMat);
-  leftLeg.position.set(-0.14, 0.38, 0);
-  bodyPivot.add(leftLeg);
+  leftLeg.position.set(-0.14 * bulkX, 0.38, 0);
+  fallbackVisual.add(leftLeg);
 
   const rightLeg = new THREE.Mesh(legGeo, uniformMat);
-  rightLeg.position.set(0.14, 0.38, 0);
-  bodyPivot.add(rightLeg);
+  rightLeg.position.set(0.14 * bulkX, 0.38, 0);
+  fallbackVisual.add(rightLeg);
 
-  // Torso + Level-3 Armored Vest + Team Shoulder Strips
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.66, 0.28), uniformMat);
+  // Torso + Armored Tactical Vest + Outfit Accent Shoulder Pads
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.5 * bulkX, 0.66, 0.28), uniformMat);
   torso.position.set(0, 1.08, 0);
-  bodyPivot.add(torso);
+  fallbackVisual.add(torso);
 
-  const vest = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.5, 0.32), armorMat);
+  const vest = new THREE.Mesh(new THREE.BoxGeometry(0.54 * bulkX, 0.5, 0.32), armorMat);
   vest.position.set(0, 1.1, 0);
-  bodyPivot.add(vest);
+  fallbackVisual.add(vest);
 
-  const leftPad = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.26), teamMat);
-  leftPad.position.set(-0.32, 1.32, 0);
-  bodyPivot.add(leftPad);
+  const chestStripe = new THREE.Mesh(new THREE.BoxGeometry(0.46 * bulkX, 0.08, 0.34), accentMat);
+  chestStripe.position.set(0, 1.24, 0);
+  fallbackVisual.add(chestStripe);
 
-  const rightPad = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.26), teamMat);
-  rightPad.position.set(0.32, 1.32, 0);
-  bodyPivot.add(rightPad);
+  const leftPad = new THREE.Mesh(new THREE.BoxGeometry(0.15 * bulkX, 0.17, 0.26), accentMat);
+  leftPad.position.set(-0.33 * bulkX, 1.32, 0);
+  fallbackVisual.add(leftPad);
 
-  // BGMI Level-3 Military Backpack on back (+Z in soldier local space; soldier faces -Z)
+  const rightPad = new THREE.Mesh(new THREE.BoxGeometry(0.15 * bulkX, 0.17, 0.26), accentMat);
+  rightPad.position.set(0.33 * bulkX, 1.32, 0);
+  fallbackVisual.add(rightPad);
+
+  // Military Backpack in matching Lobby armor color
   const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.46, 0.2), armorMat);
   backpack.position.set(0, 1.12, 0.24);
-  bodyPivot.add(backpack);
+  fallbackVisual.add(backpack);
 
-  // Head + Spetsnaz Helmet + Visor
+  // Head + Lobby Outfit Helmet & Glowing Visor
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 0.26), skinMat);
   head.position.set(0, 1.56, 0);
-  bodyPivot.add(head);
+  fallbackVisual.add(head);
 
-  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 8), helmetMat);
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.195, 10, 8), helmetMat);
   helmet.scale.set(1, 0.92, 1.06);
   helmet.position.set(0, 1.64, 0.01);
-  bodyPivot.add(helmet);
+  fallbackVisual.add(helmet);
 
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.08), teamMat);
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.08), visorMat);
   visor.position.set(0, 1.59, -0.14);
-  bodyPivot.add(visor);
+  fallbackVisual.add(visor);
+
+  // Real 3D Lobby Soldier GLB Mount (clones exact Lobby 3D character mesh & applies Lobby Outfit tint!)
+  const modelMount = new THREE.Group();
+  bodyPivot.add(modelMount);
+
+  if (!isSoftwareGl) {
+    void loadSharedSoldierTemplate().then((template) => {
+      if (!template) return;
+      const clone = template.clone(true);
+      const box = new THREE.Box3().setFromObject(clone);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      const targetH = isDiesel ? 1.84 : 1.78;
+      const scale = targetH / Math.max(0.1, size.y);
+      clone.scale.setScalar(scale);
+      if (isDiesel) clone.scale.x *= 1.07;
+      clone.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+      clone.rotation.y = Math.PI; // Soldier faces -Z
+
+      const tintUniform = new THREE.Color(outfit.uniformHex);
+      const tintArmor = new THREE.Color(outfit.armorHex);
+      const tintAccent = new THREE.Color(outfit.accentHex);
+
+      clone.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const nextMats = mats.map((m) => {
+            if (!m) return m;
+            const std = m.clone() as THREE.MeshStandardMaterial;
+            if (std.color) {
+              const nm = `${mesh.name} ${std.name}`.toLowerCase();
+              const targetCol = /vest|armor|helmet|pack/.test(nm)
+                ? tintArmor
+                : /trim|accent|patch|visor/.test(nm)
+                  ? tintAccent
+                  : tintUniform;
+              std.color.lerp(targetCol, 0.58);
+            }
+            return std;
+          });
+          mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+        }
+      });
+
+      modelMount.add(clone);
+      // Swap fallback blocky body out cleanly once high-detail Lobby 3D model is dressed!
+      fallbackVisual.visible = false;
+    });
+  }
 
   // Forward Weapon & Muzzle Flash
   const gunPivot = new THREE.Group();
@@ -165,6 +277,12 @@ export function createRemoteSoldierRig(
   muzzleFlash.visible = false;
   gunPivot.add(muzzleFlash);
 
+  // Subtle team foot-ring indicator so friends/opponents stay instantly readable while wearing full Lobby clothes!
+  const teamRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.54, 24), teamRingMat);
+  teamRing.rotation.x = -Math.PI / 2;
+  teamRing.position.y = 0.03;
+  root.add(teamRing);
+
   // Ground contact shadow
   const shadow = new THREE.Mesh(
     new THREE.CircleGeometry(0.55, 16),
@@ -181,33 +299,35 @@ export function createRemoteSoldierRig(
 
   // Invisible exact Head & Body hit colliders for PvP raycasting
   const invisibleMat = new THREE.MeshBasicMaterial({ visible: false });
-  const headCollider = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 6), invisibleMat);
+  const headCollider = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 6), invisibleMat);
   headCollider.position.set(0, 1.58, 0);
   headCollider.userData = { remotePlayerId: player.id, hitZone: 'head' };
   bodyPivot.add(headCollider);
 
-  const bodyCollider = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.38, 0.52), invisibleMat);
+  const bodyCollider = new THREE.Mesh(new THREE.BoxGeometry(0.74, 1.38, 0.54), invisibleMat);
   bodyCollider.position.set(0, 0.72, 0);
   bodyCollider.userData = { remotePlayerId: player.id, hitZone: 'body' };
   bodyPivot.add(bodyCollider);
 
-  // Floating Nameplate + HP Bar Sprite
+  // Floating Nameplate + Outfit Tag + HP Bar Sprite
   const nameCanvas = document.createElement('canvas');
-  nameCanvas.width = 256;
+  nameCanvas.width = 272;
   nameCanvas.height = 72;
-  drawNameplate(nameCanvas, player.name, player.team, player.hp, player.maxHp);
+  drawNameplate(nameCanvas, player.name, player.team, player.hp, player.maxHp, outfit.name);
   const nameTex = new THREE.CanvasTexture(nameCanvas);
   nameTex.colorSpace = THREE.SRGBColorSpace;
   const nameSprite = new THREE.Sprite(
     new THREE.SpriteMaterial({ map: nameTex, transparent: true, depthTest: false }),
   );
-  nameSprite.scale.set(1.55, 0.44, 1);
-  nameSprite.position.set(0, 2.15, 0);
+  nameSprite.scale.set(1.65, 0.44, 1);
+  nameSprite.position.set(0, 2.2, 0);
   root.add(nameSprite);
 
   return {
     root,
     bodyPivot,
+    fallbackVisual,
+    modelMount,
     leftLeg,
     rightLeg,
     gunPivot,
@@ -221,6 +341,8 @@ export function createRemoteSoldierRig(
     walkPhase: 0,
     lastHpDrawn: player.hp,
     lastNameDrawn: player.name,
+    outfitId: player.outfitId,
+    characterId: player.characterId,
   };
 }
 
@@ -240,40 +362,38 @@ export function updateRemoteSoldierRig(
   rig.root.position.y += (target.y - rig.root.position.y) * lerpAlpha;
   rig.root.position.z += (target.z - rig.root.position.z) * lerpAlpha;
 
-  // Shortest-angle yaw interpolation
   let dYaw = target.yaw - rig.root.rotation.y;
   while (dYaw > Math.PI) dYaw -= Math.PI * 2;
   while (dYaw < -Math.PI) dYaw += Math.PI * 2;
   rig.root.rotation.y += dYaw * lerpAlpha;
 
-  // Crouch posture compression
   const targetScaleY = target.crouch ? 0.74 : 1.0;
   rig.bodyPivot.scale.y += (targetScaleY - rig.bodyPivot.scale.y) * lerpAlpha;
   rig.gunPivot.rotation.x = Math.max(-0.7, Math.min(0.7, target.pitch));
 
-  // Stride animation proportional to ground movement
   const moved = Math.hypot(rig.root.position.x - prevX, rig.root.position.z - prevZ);
   if (moved > 0.004) {
     rig.walkPhase += moved * 7.5;
     const swing = Math.sin(rig.walkPhase) * 0.55;
     rig.leftLeg.rotation.x = swing;
     rig.rightLeg.rotation.x = -swing;
+    rig.modelMount.position.y = Math.abs(Math.sin(rig.walkPhase)) * 0.04;
   } else {
     rig.leftLeg.rotation.x *= 0.82;
     rig.rightLeg.rotation.x *= 0.82;
+    rig.modelMount.position.y *= 0.85;
   }
 
-  // Remote muzzle flash countdown
   if (rig.muzzleTimer > 0) {
     rig.muzzleTimer = Math.max(0, rig.muzzleTimer - dt);
     rig.muzzleFlash.visible = rig.muzzleTimer > 0;
   }
 
-  // Redraw nameplate only when HP or name changes (zero per-frame canvas overhead)
   if (rig.lastHpDrawn !== target.hp || rig.lastNameDrawn !== target.name) {
     rig.lastHpDrawn = target.hp;
     rig.lastNameDrawn = target.name;
-    drawNameplate(rig.nameCanvas, target.name, target.team, target.hp, target.maxHp);
+    const outfit = getOutfitPreset(target.outfitId);
+    drawNameplate(rig.nameCanvas, target.name, target.team, target.hp, target.maxHp, outfit.name);
     rig.nameTex.needsUpdate = true;
   }
 }

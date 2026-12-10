@@ -13,7 +13,6 @@ import {
 } from '../game/fpsRules';
 import modeThumbTdm from '../assets/images/mode_thumb_tdm_1796661143894.jpg';
 import modeThumbZombie from '../assets/images/mode_thumb_zombie_1796661146119.jpg';
-import { AndroidAppModalTrigger } from './AndroidAppModal';
 
 interface BgmiLobbyProps {
   career: CareerProfile;
@@ -22,10 +21,14 @@ interface BgmiLobbyProps {
   touchEnabled: boolean;
   isGoogleSignedIn: boolean;
   accountEmail: string | null;
+  socialOnlineCount: number;
+  pendingSocialCount: number;
   onSelectMode: (mode: LobbyModeId) => void;
   onStartSelectedMode: () => void;
+  onStartQuickDuel1v1: () => void;
   onStartTutorial: () => void;
   onOpenMultiplayerRooms: () => void;
+  onOpenSocialHub: () => void;
   onOpenSettings: () => void;
   onSelectCharacter: (characterId: LobbyCharacterId) => void;
   onSelectOutfit: (outfitId: OutfitId) => void;
@@ -45,10 +48,14 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
   touchEnabled,
   isGoogleSignedIn,
   accountEmail,
+  socialOnlineCount,
+  pendingSocialCount,
   onSelectMode,
   onStartSelectedMode,
+  onStartQuickDuel1v1,
   onStartTutorial,
   onOpenMultiplayerRooms,
+  onOpenSocialHub,
   onOpenSettings,
   onSelectCharacter,
   onSelectOutfit,
@@ -249,7 +256,31 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
             </span>
           </div>
 
-          <AndroidAppModalTrigger />
+          <button
+            type="button"
+            data-testid="btn-open-social"
+            onClick={() => {
+              setDrawer('none');
+              onOpenSocialHub();
+            }}
+            className="relative min-h-[38px] lg:min-h-[42px] px-3 lg:px-4 border border-red-400/65 hover:border-red-300 flex items-center gap-2 font-display text-xs font-extrabold uppercase tracking-wider text-red-200 transition-colors whitespace-nowrap"
+            style={{ backgroundColor: 'rgba(38, 12, 16, 0.88)' }}
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 text-red-400" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+            </svg>
+            <span>Friends &amp; 1v1 ({Math.max(onlinePlayers, socialOnlineCount)})</span>
+            {pendingSocialCount > 0 && (
+              <span
+                data-testid="badge-social-pending"
+                className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 border border-white text-white font-hud-mono text-[10px] font-black flex items-center justify-center leading-none"
+              >
+                {pendingSocialCount}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"
@@ -648,6 +679,36 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
               </button>
             </div>
 
+            {/* 1v1 RED CAGE (5 ROUNDS) FEATURED BANNER CARD */}
+            <button
+              type="button"
+              data-testid="mode-card-duel1v1"
+              onClick={() => {
+                setDrawer('none');
+                onStartQuickDuel1v1();
+              }}
+              className="w-full mb-4 p-3.5 border-2 border-red-500/75 hover:border-red-400 text-left flex flex-wrap items-center justify-between gap-3 transition-colors"
+              style={{
+                background:
+                  'linear-gradient(90deg, rgba(69, 10, 10, 0.85) 0%, rgba(18, 16, 24, 0.96) 100%)',
+              }}
+            >
+              <div>
+                <div className="font-hud-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-red-400">
+                  NEW · 1v1 CHALLENGE · 5 ROUNDS · LOBBY OUTFITS SYNCED
+                </div>
+                <div className="font-display text-lg font-extrabold uppercase tracking-wider text-white mt-0.5">
+                  1v1 Red Cage Duel Arena
+                </div>
+                <p className="text-xs text-stone-300 mt-0.5">
+                  Locked inside glowing Red Cages for 5s, cages drop, kill wins the round (1-0) with animated score &amp; victory celebration!
+                </p>
+              </div>
+              <span className="tactical-btn px-4 py-2 bg-red-600 text-white font-display text-xs font-extrabold uppercase tracking-wider shrink-0">
+                Launch 1v1 Cage
+              </span>
+            </button>
+
             <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/10">
               <button
                 type="button"
@@ -1013,30 +1074,46 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
                   {isGoogleSignedIn ? 'Google Account Synced' : 'Guest Account (Local)'}
                 </div>
                 <div className="font-hud-mono text-[11px] text-stone-200 truncate">
-                  {isGoogleSignedIn ? accountEmail ?? 'Verified Operative' : 'Link Google to save stats in cloud'}
+                  {isGoogleSignedIn ? accountEmail ?? 'Verified Operative' : 'Sync stats to Google'}
                 </div>
               </div>
               {isGoogleSignedIn ? (
-                <button
-                  type="button"
-                  data-testid="btn-career-signout"
-                  onClick={() => {
-                    setDrawer('none');
-                    onSignOutAccount();
-                  }}
-                  className="px-3 py-1.5 bg-red-950/80 hover:bg-red-900 border border-red-500/40 font-display text-[11px] font-bold uppercase text-red-200 shrink-0"
-                >
-                  Log Out
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="btn-career-switch-google"
+                    onClick={() => {
+                      setDrawer('none');
+                      onLinkGoogleAccount();
+                    }}
+                    className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 border border-white/20 font-display text-[11px] font-bold uppercase text-stone-100"
+                  >
+                    Switch
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="btn-career-signout"
+                    onClick={() => {
+                      setDrawer('none');
+                      onSignOutAccount();
+                    }}
+                    className="px-3 py-1.5 bg-red-950/80 hover:bg-red-900 border border-red-500/40 font-display text-[11px] font-bold uppercase text-red-200"
+                  >
+                    Log Out
+                  </button>
+                </div>
               ) : (
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     data-testid="btn-career-link-google"
-                    onClick={onLinkGoogleAccount}
+                    onClick={() => {
+                      setDrawer('none');
+                      onLinkGoogleAccount();
+                    }}
                     className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 font-display text-[11px] font-bold uppercase text-stone-950"
                   >
-                    Google Login
+                    Quick Google Login
                   </button>
                   <button
                     type="button"

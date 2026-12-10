@@ -10,11 +10,17 @@ import { WebSocketServer, WebSocket } from 'ws';
 
 type TeamId = 'red' | 'blue';
 type WeaponId = 'mk_23' | 'glock_17' | 'kriss';
+type CharacterId = 'soldier_glb' | 'diesel_fbx';
+type OutfitId = 'urban_ops' | 'desert_storm' | 'crimson_guard' | 'cobalt_strike';
+type RoomType = 'tdm' | 'duel_1v1';
+type DuelPhase = 'waiting' | 'cage_countdown' | 'fighting' | 'round_end' | 'match_end';
 
 interface ServerPlayer {
   id: string;
   name: string;
   team: TeamId;
+  characterId: CharacterId;
+  outfitId: OutfitId;
   x: number;
   y: number;
   z: number;
@@ -31,28 +37,65 @@ interface ServerPlayer {
   lastShotAt: number;
   lastGrenadeAt: number;
   lastHealAt: number;
+  lastChatAt: number;
   msgCount: number;
   msgWindowStart: number;
   isAlivePing: boolean;
   respawnTimer: ReturnType<typeof setTimeout> | null;
 }
 
+interface DuelRoomMeta {
+  phase: DuelPhase;
+  round: number;
+  totalRounds: number;
+  winTarget: number;
+  cageSecondsLeft: number;
+  cageOpen: boolean;
+  roundHistory: TeamId[];
+  matchWinnerTeam: TeamId | null;
+  matchWinnerName: string | null;
+  countdownInterval: ReturnType<typeof setInterval> | null;
+  nextRoundTimer: ReturnType<typeof setTimeout> | null;
+}
+
 interface RoomState {
   code: string;
+  roomType: RoomType;
   players: Map<string, ServerPlayer>;
   redScore: number;
   blueScore: number;
+  tdmWinnerTeam: TeamId | null;
+  tdmMvpName: string | null;
+  tdmMvpKills: number;
+  tdmMvpTeam: TeamId | null;
+  duel: DuelRoomMeta | null;
   createdAt: number;
 }
 
+interface SocialUser {
+  userId: string;
+  name: string;
+  characterId: CharacterId;
+  outfitId: OutfitId;
+  weaponId: WeaponId;
+  status: 'lobby' | 'in_tdm' | 'in_duel';
+  ws: WebSocket;
+  isAlivePing: boolean;
+}
+
 const PORT = Number(process.env.PORT) || 3000;
-const MAX_ROOMS = 40;
+const MAX_ROOMS = 60;
 const MAX_PLAYERS_PER_ROOM = 12;
 const ARENA_LIMIT_X = 31.4;
 const ARENA_LIMIT_Z = 39.4;
 const GRENADE_BLAST_RADIUS = 8.5;
 const GRENADE_MAX_DAMAGE = 170;
 const RESPAWN_DELAY_MS = 3000;
+const DUEL_TOTAL_ROUNDS = 5;
+const DUEL_WIN_TARGET = 3;
+const DUEL_CAGE_SECONDS = 5;
+const DUEL_ROUND_BREAK_MS = 3600;
+const TDM_WIN_TARGET = 20;
 
 const WEAPON_MAX_DAMAGE: Record<WeaponId, number> = {
   mk_23: 52,
@@ -79,22 +122,51 @@ const BLUE_SPAWNS: ReadonlyArray<readonly [number, number]> = [
 ];
 
 const rooms = new Map<string, RoomState>();
+const socialUsers = new Map<string, SocialUser>();
 
 function sanitizeName(raw: unknown): string {
   if (typeof raw !== 'string') return 'Operative';
-  const cleaned = raw.replace(/[^a-zA-Z0-9 _-]/g, '').trim().slice(0, 16);
+  const cleaned = raw.replace(/[^a-zA-Z0-9 _.-]/g, '').trim().slice(0, 16);
   return cleaned.length > 0 ? cleaned : 'Operative';
 }
 
 function sanitizeRoomCode(raw: unknown): string {
   if (typeof raw !== 'string') return 'GLOBAL-TDM';
-  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 14);
   return cleaned.length >= 3 ? cleaned : 'GLOBAL-TDM';
 }
 
 function sanitizeWeaponId(raw: unknown): WeaponId {
   if (raw === 'mk_23' || raw === 'glock_17' || raw === 'kriss') return raw;
   return 'mk_23';
+}
+
+function sanitizeCharacterId(raw: unknown): CharacterId {
+  if (raw === 'soldier_glb' || raw === 'diesel_fbx') return raw;
+  return 'soldier_glb';
+}
+
+function sanitizeOutfitId(raw: unknown): OutfitId {
+  if (
+    raw === 'urban_ops' ||
+    raw === 'desert_storm' ||
+    raw === 'crimson_guard' ||
+    raw === 'cobalt_strike'
+  ) {
+    return raw;
+  }
+  return 'urban_ops';
+}
+
+function sanitizeSocialStatus(raw: unknown): 'lobby' | 'in_tdm' | 'in_duel' {
+  if (raw === 'in_tdm' || raw === 'in_duel') return raw;
+  return 'lobby';
+}
+
+function sanitizeUserId(raw: unknown): string {
+  if (typeof raw !== 'string') return `u_${crypto.randomBytes(5).toString('hex')}`;
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  return cleaned.length >= 3 ? cleaned : `u_${crypto.randomBytes(5).toString('hex')}`;
 }
 
 function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
@@ -108,6 +180,8 @@ function serializePlayer(p: ServerPlayer) {
     id: p.id,
     name: p.name,
     team: p.team,
+    characterId: p.characterId,
+    outfitId: p.outfitId,
     x: Number(p.x.toFixed(2)),
     y: Number(p.y.toFixed(2)),
     z: Number(p.z.toFixed(2)),
@@ -123,7 +197,46 @@ function serializePlayer(p: ServerPlayer) {
   };
 }
 
-function pickSpawnForTeam(team: TeamId, index: number): { x: number; z: number; yaw: number } {
+function getDuelTeamNames(room: RoomState): { redName: string; blueName: string } {
+  let redName = 'RED';
+  let blueName = 'BLUE';
+  for (const p of room.players.values()) {
+    if (p.team === 'red') redName = p.name;
+    else blueName = p.name;
+  }
+  return { redName, blueName };
+}
+
+function serializeDuelState(room: RoomState) {
+  if (!room.duel) return null;
+  const { redName, blueName } = getDuelTeamNames(room);
+  return {
+    phase: room.duel.phase,
+    round: room.duel.round,
+    totalRounds: room.duel.totalRounds,
+    winTarget: room.duel.winTarget,
+    cageSecondsLeft: room.duel.cageSecondsLeft,
+    cageOpen: room.duel.cageOpen,
+    redScore: room.redScore,
+    blueScore: room.blueScore,
+    redName,
+    blueName,
+    roundHistory: room.duel.roundHistory,
+    matchWinnerTeam: room.duel.matchWinnerTeam,
+    matchWinnerName: room.duel.matchWinnerName,
+  };
+}
+
+function pickSpawnForTeam(
+  team: TeamId,
+  index: number,
+  roomType: RoomType,
+): { x: number; z: number; yaw: number } {
+  if (roomType === 'duel_1v1') {
+    return team === 'red'
+      ? { x: 0, z: 20, yaw: 0 }
+      : { x: 0, z: -20, yaw: Math.PI };
+  }
   const list = team === 'red' ? RED_SPAWNS : BLUE_SPAWNS;
   const slot = list[index % list.length];
   return {
@@ -149,6 +262,98 @@ function broadcastRoom(room: RoomState, payload: unknown, excludeId?: string): v
   }
 }
 
+function clearDuelTimers(duel: DuelRoomMeta | null): void {
+  if (!duel) return;
+  if (duel.countdownInterval) {
+    clearInterval(duel.countdownInterval);
+    duel.countdownInterval = null;
+  }
+  if (duel.nextRoundTimer) {
+    clearTimeout(duel.nextRoundTimer);
+    duel.nextRoundTimer = null;
+  }
+}
+
+function startDuelRound(room: RoomState, roundNum: number): void {
+  if (!room.duel) return;
+  clearDuelTimers(room.duel);
+
+  room.duel.phase = 'cage_countdown';
+  room.duel.round = roundNum;
+  room.duel.cageSecondsLeft = DUEL_CAGE_SECONDS;
+  room.duel.cageOpen = false;
+
+  // Teleport both players inside their Red Cages and reset full HP
+  for (const p of room.players.values()) {
+    if (p.respawnTimer) {
+      clearTimeout(p.respawnTimer);
+      p.respawnTimer = null;
+    }
+    const sp = pickSpawnForTeam(p.team, 0, 'duel_1v1');
+    p.x = sp.x;
+    p.y = 0;
+    p.z = sp.z;
+    p.yaw = sp.yaw;
+    p.pitch = 0;
+    p.hp = p.maxHp;
+    p.alive = true;
+  }
+
+  broadcastRoom(room, {
+    type: 'duel:round_start',
+    duel: serializeDuelState(room),
+    players: Array.from(room.players.values()).map(serializePlayer),
+  });
+
+  room.duel.countdownInterval = setInterval(() => {
+    if (!rooms.has(room.code) || !room.duel) return;
+    if (room.players.size < 2) {
+      clearDuelTimers(room.duel);
+      room.duel.phase = 'waiting';
+      room.duel.cageOpen = false;
+      broadcastRoom(room, { type: 'duel:state', duel: serializeDuelState(room) });
+      return;
+    }
+    room.duel.cageSecondsLeft = Math.max(0, room.duel.cageSecondsLeft - 1);
+    if (room.duel.cageSecondsLeft <= 0) {
+      clearDuelTimers(room.duel);
+      room.duel.phase = 'fighting';
+      room.duel.cageOpen = true;
+      broadcastRoom(room, {
+        type: 'duel:cage_open',
+        duel: serializeDuelState(room),
+      });
+    } else {
+      broadcastRoom(room, {
+        type: 'duel:state',
+        duel: serializeDuelState(room),
+      });
+    }
+  }, 1000);
+}
+
+function resetDuelMatch(room: RoomState): void {
+  if (!room.duel) return;
+  clearDuelTimers(room.duel);
+  room.redScore = 0;
+  room.blueScore = 0;
+  room.duel.round = 1;
+  room.duel.roundHistory = [];
+  room.duel.matchWinnerTeam = null;
+  room.duel.matchWinnerName = null;
+  for (const p of room.players.values()) {
+    p.kills = 0;
+    p.deaths = 0;
+  }
+  if (room.players.size >= 2) {
+    startDuelRound(room, 1);
+  } else {
+    room.duel.phase = 'waiting';
+    room.duel.cageOpen = false;
+    broadcastRoom(room, { type: 'duel:state', duel: serializeDuelState(room) });
+  }
+}
+
 function applyAuthoritativeDamage(
   room: RoomState,
   attacker: ServerPlayer,
@@ -158,6 +363,10 @@ function applyAuthoritativeDamage(
   headshot: boolean,
 ): void {
   if (!victim.alive || damage <= 0) return;
+  // Strictly lock damage while inside the Red Cage or between rounds!
+  if (room.roomType === 'duel_1v1' && room.duel && room.duel.phase !== 'fighting') {
+    return;
+  }
 
   victim.hp = Math.max(0, Math.round(victim.hp - damage));
   broadcastRoom(room, {
@@ -172,6 +381,95 @@ function applyAuthoritativeDamage(
   if (victim.hp <= 0) {
     victim.alive = false;
     victim.deaths += 1;
+
+    // 1v1 5-Round Red Cage Round Victory Logic
+    if (room.roomType === 'duel_1v1' && room.duel) {
+      const winnerTeam: TeamId =
+        attacker.id !== victim.id ? attacker.team : victim.team === 'red' ? 'blue' : 'red';
+      let winnerPlayer = attacker;
+      if (attacker.id === victim.id) {
+        for (const p of room.players.values()) {
+          if (p.team === winnerTeam) {
+            winnerPlayer = p;
+            break;
+          }
+        }
+      }
+      if (winnerPlayer.id !== victim.id) {
+        winnerPlayer.kills += 1;
+      }
+
+      if (winnerTeam === 'red') room.redScore += 1;
+      else room.blueScore += 1;
+      room.duel.roundHistory.push(winnerTeam);
+
+      const isMatchOver =
+        room.redScore >= room.duel.winTarget ||
+        room.blueScore >= room.duel.winTarget ||
+        room.duel.round >= room.duel.totalRounds;
+
+      let matchWinnerTeam: TeamId | null = null;
+      let matchWinnerName: string | null = null;
+      if (isMatchOver) {
+        matchWinnerTeam = room.redScore >= room.blueScore ? 'red' : 'blue';
+        const names = getDuelTeamNames(room);
+        matchWinnerName = matchWinnerTeam === 'red' ? names.redName : names.blueName;
+        room.duel.phase = 'match_end';
+        room.duel.matchWinnerTeam = matchWinnerTeam;
+        room.duel.matchWinnerName = matchWinnerName;
+      } else {
+        room.duel.phase = 'round_end';
+      }
+
+      broadcastRoom(room, {
+        type: 'player:killed',
+        victimId: victim.id,
+        victimName: victim.name,
+        victimTeam: victim.team,
+        attackerId: winnerPlayer.id,
+        attackerName: winnerPlayer.name,
+        attackerTeam: winnerTeam,
+        weapon: weaponLabel,
+        headshot,
+        redScore: room.redScore,
+        blueScore: room.blueScore,
+        attackerKills: winnerPlayer.kills,
+        victimDeaths: victim.deaths,
+      });
+
+      broadcastRoom(room, {
+        type: 'duel:round_end',
+        round: room.duel.round,
+        winnerId: winnerPlayer.id,
+        winnerName: winnerPlayer.name,
+        winnerTeam,
+        loserName: victim.name,
+        weapon: weaponLabel,
+        headshot,
+        isMatchOver,
+        duel: serializeDuelState(room),
+      });
+
+      if (!isMatchOver) {
+        const nextRoundNum = room.duel.round + 1;
+        clearDuelTimers(room.duel);
+        room.duel.nextRoundTimer = setTimeout(() => {
+          if (!rooms.has(room.code) || !room.duel) return;
+          if (room.players.size >= 2) {
+            startDuelRound(room, nextRoundNum);
+          } else {
+            room.duel.phase = 'waiting';
+            room.duel.cageOpen = false;
+            broadcastRoom(room, { type: 'duel:state', duel: serializeDuelState(room) });
+          }
+        }, DUEL_ROUND_BREAK_MS);
+      }
+      return;
+    }
+
+    // Standard TDM Kill & Respawn
+    if (room.tdmWinnerTeam !== null) return;
+
     if (attacker.id !== victim.id) {
       attacker.kills += 1;
       if (attacker.team === 'red') room.redScore += 1;
@@ -194,10 +492,37 @@ function applyAuthoritativeDamage(
       victimDeaths: victim.deaths,
     });
 
+    // Check TDM Victory Target (First Team to TDM_WIN_TARGET kills)
+    if (room.redScore >= TDM_WIN_TARGET || room.blueScore >= TDM_WIN_TARGET) {
+      room.tdmWinnerTeam = room.redScore >= TDM_WIN_TARGET ? 'red' : 'blue';
+      let mvp: ServerPlayer = attacker;
+      for (const candidate of room.players.values()) {
+        if (candidate.kills > mvp.kills) mvp = candidate;
+      }
+      room.tdmMvpName = mvp.name;
+      room.tdmMvpKills = mvp.kills;
+      room.tdmMvpTeam = mvp.team;
+
+      broadcastRoom(room, {
+        type: 'tdm:match_end',
+        tdmVictory: {
+          active: true,
+          winnerTeam: room.tdmWinnerTeam,
+          redScore: room.redScore,
+          blueScore: room.blueScore,
+          targetScore: TDM_WIN_TARGET,
+          mvpName: room.tdmMvpName,
+          mvpKills: room.tdmMvpKills,
+          mvpTeam: room.tdmMvpTeam,
+        },
+      });
+      return;
+    }
+
     if (victim.respawnTimer) clearTimeout(victim.respawnTimer);
     victim.respawnTimer = setTimeout(() => {
-      if (!room.players.has(victim.id)) return;
-      const sp = pickSpawnForTeam(victim.team, Math.floor(Math.random() * 6));
+      if (!room.players.has(victim.id) || room.tdmWinnerTeam !== null) return;
+      const sp = pickSpawnForTeam(victim.team, Math.floor(Math.random() * 6), 'tdm');
       victim.x = sp.x;
       victim.y = 0;
       victim.z = sp.z;
@@ -213,6 +538,56 @@ function applyAuthoritativeDamage(
       });
     }, RESPAWN_DELAY_MS);
   }
+}
+
+function serializeTdmVictory(room: RoomState) {
+  return {
+    active: room.roomType === 'tdm' && room.tdmWinnerTeam !== null,
+    winnerTeam: room.tdmWinnerTeam,
+    redScore: room.redScore,
+    blueScore: room.blueScore,
+    targetScore: TDM_WIN_TARGET,
+    mvpName: room.tdmMvpName,
+    mvpKills: room.tdmMvpKills,
+    mvpTeam: room.tdmMvpTeam,
+  };
+}
+
+function resetTdmMatch(room: RoomState): void {
+  room.redScore = 0;
+  room.blueScore = 0;
+  room.tdmWinnerTeam = null;
+  room.tdmMvpName = null;
+  room.tdmMvpKills = 0;
+  room.tdmMvpTeam = null;
+
+  let redIdx = 0;
+  let blueIdx = 0;
+  for (const p of room.players.values()) {
+    if (p.respawnTimer) {
+      clearTimeout(p.respawnTimer);
+      p.respawnTimer = null;
+    }
+    const idx = p.team === 'red' ? redIdx++ : blueIdx++;
+    const sp = pickSpawnForTeam(p.team, idx, 'tdm');
+    p.x = sp.x;
+    p.y = 0;
+    p.z = sp.z;
+    p.yaw = sp.yaw;
+    p.pitch = 0;
+    p.hp = p.maxHp;
+    p.alive = true;
+    p.kills = 0;
+    p.deaths = 0;
+  }
+
+  broadcastRoom(room, {
+    type: 'tdm:reset',
+    redScore: 0,
+    blueScore: 0,
+    targetScore: TDM_WIN_TARGET,
+    players: Array.from(room.players.values()).map(serializePlayer),
+  });
 }
 
 function removePlayerFromRoom(roomCode: string, playerId: string): void {
@@ -234,12 +609,45 @@ function removePlayerFromRoom(roomCode: string, playerId: string): void {
   });
 
   if (room.players.size === 0) {
+    clearDuelTimers(room.duel);
     rooms.delete(roomCode);
+  } else if (room.roomType === 'duel_1v1' && room.duel && room.players.size < 2) {
+    clearDuelTimers(room.duel);
+    room.duel.phase = 'waiting';
+    room.duel.cageOpen = false;
+    broadcastRoom(room, {
+      type: 'duel:state',
+      duel: serializeDuelState(room),
+    });
+  }
+}
+
+function broadcastSocialOnlineList(): void {
+  const users = Array.from(socialUsers.values()).map((u) => ({
+    userId: u.userId,
+    name: u.name,
+    characterId: u.characterId,
+    outfitId: u.outfitId,
+    weaponId: u.weaponId,
+    status: u.status,
+  }));
+  const payload = JSON.stringify({
+    type: 'social:online_list',
+    users,
+  });
+  for (const u of socialUsers.values()) {
+    if (u.ws.readyState === WebSocket.OPEN) {
+      u.ws.send(payload);
+    }
   }
 }
 
 function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
-  const wss = new WebSocketServer({
+  const gameWss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 8192,
+  });
+  const socialWss = new WebSocketServer({
     noServer: true,
     maxPayload: 8192,
   });
@@ -248,8 +656,12 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
     const reqUrl = request.url ?? '/';
     const pathname = reqUrl.split('?')[0];
     if (pathname === '/ws/game') {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
+      gameWss.handleUpgrade(request, socket, head, (ws) => {
+        gameWss.emit('connection', ws, request);
+      });
+    } else if (pathname === '/ws/social') {
+      socialWss.handleUpgrade(request, socket, head, (ws) => {
+        socialWss.emit('connection', ws, request);
       });
     } else {
       socket.destroy();
@@ -272,11 +684,220 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
         }
       }
     }
+    for (const user of socialUsers.values()) {
+      if (!user.isAlivePing) {
+        user.ws.terminate();
+        continue;
+      }
+      user.isAlivePing = false;
+      try {
+        user.ws.ping();
+      } catch {
+        // Ignore closed socket
+      }
+    }
   }, 20000);
 
-  wss.on('close', () => clearInterval(heartbeat));
+  gameWss.on('close', () => clearInterval(heartbeat));
 
-  wss.on('connection', (ws) => {
+  // ==================== /ws/social (Online Players, Friend Requests & 1v1 Cage Challenges) ====================
+  socialWss.on('connection', (ws) => {
+    let registeredId: string | null = null;
+
+    ws.on('pong', () => {
+      if (!registeredId) return;
+      const u = socialUsers.get(registeredId);
+      if (u) u.isAlivePing = true;
+    });
+
+    ws.on('message', (rawBuf) => {
+      let msg: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(rawBuf.toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        msg = parsed as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = msg.type;
+      if (typeof type !== 'string') return;
+
+      if (type === 'social:register') {
+        const nextId = sanitizeUserId(msg.userId);
+        if (registeredId && registeredId !== nextId) {
+          const old = socialUsers.get(registeredId);
+          if (old && old.ws === ws) socialUsers.delete(registeredId);
+        }
+        registeredId = nextId;
+        socialUsers.set(nextId, {
+          userId: nextId,
+          name: sanitizeName(msg.name),
+          characterId: sanitizeCharacterId(msg.characterId),
+          outfitId: sanitizeOutfitId(msg.outfitId),
+          weaponId: sanitizeWeaponId(msg.weaponId),
+          status: sanitizeSocialStatus(msg.status),
+          ws,
+          isAlivePing: true,
+        });
+        broadcastSocialOnlineList();
+        return;
+      }
+
+      if (!registeredId) return;
+      const me = socialUsers.get(registeredId);
+      if (!me) return;
+      me.isAlivePing = true;
+
+      if (type === 'social:update_profile') {
+        if (msg.name !== undefined) me.name = sanitizeName(msg.name);
+        if (msg.characterId !== undefined) me.characterId = sanitizeCharacterId(msg.characterId);
+        if (msg.outfitId !== undefined) me.outfitId = sanitizeOutfitId(msg.outfitId);
+        if (msg.weaponId !== undefined) me.weaponId = sanitizeWeaponId(msg.weaponId);
+        if (msg.status !== undefined) me.status = sanitizeSocialStatus(msg.status);
+        broadcastSocialOnlineList();
+        return;
+      }
+
+      if (type === 'social:friend_request') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        if (toUserId === me.userId) return;
+        const target = socialUsers.get(toUserId);
+        if (!target) {
+          sendJson(ws, { type: 'social:toast', message: 'Player is currently offline.' });
+          return;
+        }
+        const requestId = `fr_${crypto.randomBytes(4).toString('hex')}`;
+        sendJson(target.ws, {
+          type: 'social:friend_request_received',
+          request: {
+            id: requestId,
+            fromUserId: me.userId,
+            fromName: me.name,
+            fromCharacterId: me.characterId,
+            fromOutfitId: me.outfitId,
+            createdAt: Date.now(),
+          },
+        });
+        sendJson(ws, {
+          type: 'social:friend_request_sent',
+          toUserId: target.userId,
+          toName: target.name,
+        });
+        return;
+      }
+
+      if (type === 'social:friend_respond') {
+        const fromUserId = sanitizeUserId(msg.fromUserId);
+        const accept = Boolean(msg.accept);
+        const requester = socialUsers.get(fromUserId);
+        if (accept) {
+          sendJson(ws, {
+            type: 'social:friend_accepted',
+            friend: {
+              userId: fromUserId,
+              name: requester ? requester.name : sanitizeName(msg.fromName),
+              characterId: requester ? requester.characterId : 'soldier_glb',
+              outfitId: requester ? requester.outfitId : 'urban_ops',
+            },
+          });
+          if (requester) {
+            sendJson(requester.ws, {
+              type: 'social:friend_accepted',
+              friend: {
+                userId: me.userId,
+                name: me.name,
+                characterId: me.characterId,
+                outfitId: me.outfitId,
+              },
+            });
+          }
+        } else if (requester) {
+          sendJson(requester.ws, {
+            type: 'social:toast',
+            message: `${me.name} declined your friend request.`,
+          });
+        }
+        return;
+      }
+
+      if (type === 'social:duel_challenge') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        if (toUserId === me.userId) return;
+        const target = socialUsers.get(toUserId);
+        if (!target) {
+          sendJson(ws, { type: 'social:toast', message: 'Player is offline right now.' });
+          return;
+        }
+        const challengeId = `duel_${crypto.randomBytes(4).toString('hex')}`;
+        const roomCode = `DUEL-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        sendJson(target.ws, {
+          type: 'social:duel_challenge_received',
+          challenge: {
+            id: challengeId,
+            roomCode,
+            rounds: DUEL_TOTAL_ROUNDS,
+            fromUserId: me.userId,
+            fromName: me.name,
+            fromCharacterId: me.characterId,
+            fromOutfitId: me.outfitId,
+            createdAt: Date.now(),
+          },
+        });
+        sendJson(ws, {
+          type: 'social:duel_challenge_sent',
+          toUserId: target.userId,
+          toName: target.name,
+          roomCode,
+        });
+        return;
+      }
+
+      if (type === 'social:duel_respond') {
+        const fromUserId = sanitizeUserId(msg.fromUserId);
+        const roomCode = sanitizeRoomCode(msg.roomCode);
+        const accept = Boolean(msg.accept);
+        const challenger = socialUsers.get(fromUserId);
+        if (!challenger) {
+          sendJson(ws, { type: 'social:toast', message: 'Challenger went offline.' });
+          return;
+        }
+        if (accept) {
+          sendJson(challenger.ws, {
+            type: 'social:duel_start',
+            roomCode,
+            opponentName: me.name,
+          });
+          sendJson(ws, {
+            type: 'social:duel_start',
+            roomCode,
+            opponentName: challenger.name,
+          });
+        } else {
+          sendJson(challenger.ws, {
+            type: 'social:toast',
+            message: `${me.name} declined your 1v1 Red Cage challenge.`,
+          });
+        }
+      }
+    });
+
+    const cleanupSocial = () => {
+      if (registeredId) {
+        const current = socialUsers.get(registeredId);
+        if (current && current.ws === ws) {
+          socialUsers.delete(registeredId);
+          broadcastSocialOnlineList();
+        }
+      }
+    };
+
+    ws.on('close', cleanupSocial);
+    ws.on('error', cleanupSocial);
+  });
+
+  // ==================== /ws/game (TDM & 1v1 5-Round Red Cage Duel Rooms) ====================
+  gameWss.on('connection', (ws) => {
     let joinedRoomCode: string | null = null;
     let joinedPlayerId: string | null = null;
 
@@ -300,7 +921,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
       if (typeof type !== 'string') return;
       const now = Date.now();
 
-      // Join Room Handshake
+      // Join Room Handshake (supports TDM & 1v1 5-Round Red Cage Duel + Lobby Character/Outfit Sync!)
       if (type === 'room:join') {
         if (joinedRoomCode && joinedPlayerId) {
           removePlayerFromRoom(joinedRoomCode, joinedPlayerId);
@@ -310,6 +931,10 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
 
         const roomCode = sanitizeRoomCode(msg.roomCode);
         const playerName = sanitizeName(msg.name);
+        const characterId = sanitizeCharacterId(msg.characterId);
+        const outfitId = sanitizeOutfitId(msg.outfitId);
+        const requestedType: RoomType =
+          msg.roomType === 'duel_1v1' || roomCode.startsWith('DUEL-') ? 'duel_1v1' : 'tdm';
 
         let room = rooms.get(roomCode);
         if (!room) {
@@ -319,16 +944,44 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
           }
           room = {
             code: roomCode,
+            roomType: requestedType,
             players: new Map(),
             redScore: 0,
             blueScore: 0,
+            tdmWinnerTeam: null,
+            tdmMvpName: null,
+            tdmMvpKills: 0,
+            tdmMvpTeam: null,
+            duel:
+              requestedType === 'duel_1v1'
+                ? {
+                    phase: 'waiting',
+                    round: 1,
+                    totalRounds: DUEL_TOTAL_ROUNDS,
+                    winTarget: DUEL_WIN_TARGET,
+                    cageSecondsLeft: DUEL_CAGE_SECONDS,
+                    cageOpen: false,
+                    roundHistory: [],
+                    matchWinnerTeam: null,
+                    matchWinnerName: null,
+                    countdownInterval: null,
+                    nextRoundTimer: null,
+                  }
+                : null,
             createdAt: now,
           };
           rooms.set(roomCode, room);
         }
 
-        if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
-          sendJson(ws, { type: 'room:error', message: `Room ${roomCode} is full (12/12).` });
+        const maxCap = room.roomType === 'duel_1v1' ? 2 : MAX_PLAYERS_PER_ROOM;
+        if (room.players.size >= maxCap) {
+          sendJson(ws, {
+            type: 'room:error',
+            message:
+              room.roomType === 'duel_1v1'
+                ? `1v1 Cage ${roomCode} is full (2/2).`
+                : `Room ${roomCode} is full (12/12).`,
+          });
           return;
         }
 
@@ -339,20 +992,22 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
           else blueCount += 1;
         }
         const team: TeamId = redCount <= blueCount ? 'red' : 'blue';
-        const spawn = pickSpawnForTeam(team, team === 'red' ? redCount : blueCount);
+        const spawn = pickSpawnForTeam(team, team === 'red' ? redCount : blueCount, room.roomType);
         const playerId = `p_${crypto.randomBytes(5).toString('hex')}`;
 
         const player: ServerPlayer = {
           id: playerId,
           name: playerName,
           team,
+          characterId,
+          outfitId,
           x: spawn.x,
           y: 0,
           z: spawn.z,
           yaw: spawn.yaw,
-          pitch: -0.02,
+          pitch: 0,
           crouch: false,
-          weaponId: 'mk_23',
+          weaponId: sanitizeWeaponId(msg.weaponId),
           hp: 100,
           maxHp: 100,
           alive: true,
@@ -362,6 +1017,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
           lastShotAt: 0,
           lastGrenadeAt: 0,
           lastHealAt: 0,
+          lastChatAt: 0,
           msgCount: 0,
           msgWindowStart: now,
           isAlivePing: true,
@@ -375,9 +1031,12 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
         sendJson(ws, {
           type: 'room:init',
           roomCode: room.code,
+          roomType: room.roomType,
           selfId: player.id,
           redScore: room.redScore,
           blueScore: room.blueScore,
+          duel: serializeDuelState(room),
+          tdmVictory: serializeTdmVictory(room),
           players: Array.from(room.players.values()).map(serializePlayer),
         });
 
@@ -390,6 +1049,11 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
           },
           player.id,
         );
+
+        // Auto-launch Round 1 5-second Red Cage Countdown once both 1v1 duelists are inside!
+        if (room.roomType === 'duel_1v1' && room.duel && room.players.size === 2 && room.duel.phase === 'waiting') {
+          startDuelRound(room, 1);
+        }
         return;
       }
 
@@ -398,7 +1062,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
       const player = room?.players.get(joinedPlayerId);
       if (!room || !player) return;
 
-      // Per-socket rate limit (max 60 messages/sec)
+      // Per-socket rate limit (max 65 messages/sec)
       if (now - player.msgWindowStart > 1000) {
         player.msgWindowStart = now;
         player.msgCount = 0;
@@ -407,11 +1071,49 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
       if (player.msgCount > 65) return;
       player.isAlivePing = true;
 
+      if (type === 'duel:rematch') {
+        if (room.roomType === 'duel_1v1' && room.duel && room.duel.phase === 'match_end') {
+          resetDuelMatch(room);
+        }
+        return;
+      }
+
+      if (type === 'tdm:rematch') {
+        if (room.roomType === 'tdm' && room.tdmWinnerTeam !== null) {
+          resetTdmMatch(room);
+        }
+        return;
+      }
+
+      if (type === 'player:chat') {
+        if (now - player.lastChatAt < 1200) return;
+        player.lastChatAt = now;
+        const text = typeof msg.text === 'string' ? msg.text.replace(/[<>]/g, '').trim().slice(0, 48) : '';
+        if (!text) return;
+        broadcastRoom(room, {
+          type: 'player:chat',
+          id: player.id,
+          name: player.name,
+          team: player.team,
+          text,
+          timestamp: now,
+        });
+        return;
+      }
+
       if (type === 'player:state') {
         if (!player.alive) return;
-        player.x = clampFinite(msg.x, -ARENA_LIMIT_X, ARENA_LIMIT_X, player.x);
+        let nextX = clampFinite(msg.x, -ARENA_LIMIT_X, ARENA_LIMIT_X, player.x);
+        let nextZ = clampFinite(msg.z, -ARENA_LIMIT_Z, ARENA_LIMIT_Z, player.z);
+        // Server-side Red Cage containment during countdown / waiting
+        if (room.roomType === 'duel_1v1' && room.duel && !room.duel.cageOpen) {
+          const sp = pickSpawnForTeam(player.team, 0, 'duel_1v1');
+          nextX = Math.max(sp.x - 2.2, Math.min(sp.x + 2.2, nextX));
+          nextZ = Math.max(sp.z - 2.2, Math.min(sp.z + 2.2, nextZ));
+        }
+        player.x = nextX;
         player.y = clampFinite(msg.y, 0, 5.5, player.y);
-        player.z = clampFinite(msg.z, -ARENA_LIMIT_Z, ARENA_LIMIT_Z, player.z);
+        player.z = nextZ;
         player.yaw = clampFinite(msg.yaw, -Math.PI * 100, Math.PI * 100, player.yaw);
         player.pitch = clampFinite(msg.pitch, -1.5, 1.5, player.pitch);
         player.crouch = Boolean(msg.crouch);
@@ -437,6 +1139,8 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
 
       if (type === 'player:shoot') {
         if (!player.alive || now - player.lastShotAt < 65) return;
+        if (room.roomType === 'duel_1v1' && room.duel && !room.duel.cageOpen) return;
+        if (room.roomType === 'tdm' && room.tdmWinnerTeam !== null) return;
         player.lastShotAt = now;
         const weaponId = sanitizeWeaponId(msg.weaponId);
         player.weaponId = weaponId;
@@ -457,10 +1161,11 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
 
       if (type === 'player:hit') {
         if (!player.alive) return;
+        if (room.roomType === 'duel_1v1' && room.duel && room.duel.phase !== 'fighting') return;
+        if (room.roomType === 'tdm' && room.tdmWinnerTeam !== null) return;
         const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
         const target = room.players.get(targetId);
         if (!target || !target.alive || target.id === player.id) return;
-        // Friendly fire off (Red vs Blue TDM)
         if (target.team === player.team) return;
 
         const isKnife = msg.weaponId === 'knife';
@@ -482,6 +1187,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
 
       if (type === 'player:grenade') {
         if (!player.alive || now - player.lastGrenadeAt < 1200) return;
+        if (room.roomType === 'duel_1v1' && room.duel && room.duel.phase !== 'fighting') return;
         player.lastGrenadeAt = now;
         const gId = typeof msg.grenadeId === 'string' ? msg.grenadeId.slice(0, 24) : `g_${now}`;
         broadcastRoom(
@@ -504,11 +1210,11 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
       }
 
       if (type === 'player:grenade_detonate') {
+        if (room.roomType === 'duel_1v1' && room.duel && room.duel.phase !== 'fighting') return;
         const gx = clampFinite(msg.x, -ARENA_LIMIT_X, ARENA_LIMIT_X, player.x);
         const gz = clampFinite(msg.z, -ARENA_LIMIT_Z, ARENA_LIMIT_Z, player.z);
         for (const target of room.players.values()) {
           if (!target.alive) continue;
-          // No friendly-fire splash to teammates (self-damage allowed at 50% like BGMI!)
           if (target.team === player.team && target.id !== player.id) continue;
           const dist = Math.hypot(target.x - gx, target.z - gz);
           if (dist < GRENADE_BLAST_RADIUS) {
@@ -546,7 +1252,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
     });
   });
 
-  return wss;
+  return gameWss;
 }
 
 async function startServer(): Promise<void> {
@@ -554,17 +1260,18 @@ async function startServer(): Promise<void> {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '16kb' }));
 
-  // Public live room summary API (Delhi / Mumbai players can inspect active rooms)
+  // Public live room summary API (TDM + 1v1 Red Cage rooms + online count)
   app.get('/api/rooms', (_req, res) => {
     const list = Array.from(rooms.values()).map((r) => ({
       roomCode: r.code,
+      roomType: r.roomType,
       players: r.players.size,
-      maxPlayers: MAX_PLAYERS_PER_ROOM,
+      maxPlayers: r.roomType === 'duel_1v1' ? 2 : MAX_PLAYERS_PER_ROOM,
       redScore: r.redScore,
       blueScore: r.blueScore,
     }));
     res.json({
-      onlinePlayers: list.reduce((sum, r) => sum + r.players, 0),
+      onlinePlayers: Math.max(socialUsers.size, list.reduce((sum, r) => sum + r.players, 0)),
       rooms: list,
     });
   });

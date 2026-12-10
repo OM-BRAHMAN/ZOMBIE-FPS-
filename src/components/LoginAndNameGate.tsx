@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LOBBY_CHARACTERS,
   sanitizePlayerName,
@@ -13,6 +13,8 @@ interface LoginAndNameGateProps {
   initialName: string;
   selectedCharacter: LobbyCharacterId;
   authEmail: string | null;
+  authDisplayName: string | null;
+  authPhotoUrl: string | null;
   isGoogleUser: boolean;
   authBusy: boolean;
   authError: string | null;
@@ -23,11 +25,34 @@ interface LoginAndNameGateProps {
   onSwitchAccount: () => void;
 }
 
+const GoogleColorLogo: React.FC<{ className?: string }> = ({ className = 'w-5 h-5 shrink-0' }) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+    />
+  </svg>
+);
+
 export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
   stage,
   initialName,
   selectedCharacter,
   authEmail,
+  authDisplayName,
+  authPhotoUrl,
   isGoogleUser,
   authBusy,
   authError,
@@ -37,11 +62,30 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
   onConfirmName,
   onSwitchAccount,
 }) => {
-  const [nameInput, setNameInput] = useState<string>(
-    initialName && initialName !== 'Operative' ? initialName : '',
-  );
+  const suggestedName =
+    initialName && initialName !== 'Operative'
+      ? initialName
+      : authDisplayName
+        ? sanitizePlayerName(authDisplayName)
+        : '';
+
+  const [nameInput, setNameInput] = useState<string>(suggestedName);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [pendingConfirmName, setPendingConfirmName] = useState<string | null>(null);
+
+  // Sync suggested callsign whenever Google account changes
+  useEffect(() => {
+    if (stage === 'name') {
+      setPendingConfirmName(null);
+      setValidationError(null);
+      if (initialName && initialName !== 'Operative') {
+        setNameInput(initialName);
+      } else if (authDisplayName) {
+        const cleaned = sanitizePlayerName(authDisplayName);
+        setNameInput(cleaned !== 'Operative' ? cleaned : '');
+      }
+    }
+  }, [stage, authEmail, authDisplayName, initialName]);
 
   if (stage === 'ready') return null;
 
@@ -52,26 +96,25 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
         className="fixed inset-0 z-[65] flex flex-col items-center justify-center bg-stone-950 text-stone-100 select-none"
       >
         <div className="font-display text-xl font-bold uppercase tracking-[0.2em] text-amber-400">
-          DEADLY WORLD
+          MOBILE INDIA
         </div>
         <p className="mt-2 font-hud-mono text-xs text-stone-300">
-          Syncing Operative Account...
+          Syncing Google Operative Account...
         </p>
       </div>
     );
   }
 
-  // ==================== STAGE 1: REAL BGMI / FREE FIRE LOGIN SCREEN ====================
+  // ==================== STAGE 1: QUICK GOOGLE ACCOUNT PICKER LOGIN ====================
   if (stage === 'login') {
     return (
       <div
         data-testid="bgmi-login-screen"
         className="fixed inset-0 z-[65] flex flex-col justify-between select-none overflow-hidden bg-stone-950"
       >
-        {/* Full-bleed BGMI / Free Fire Key Art Backdrop */}
         <img
           src={loadingSplashImg}
-          alt="Deadly World tactical login backdrop"
+          alt="MOBILE INDIA tactical login backdrop"
           referrerPolicy="no-referrer"
           className="fixed inset-0 w-full h-full object-cover object-center pointer-events-none"
         />
@@ -99,7 +142,7 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
               </div>
             </div>
             <span className="mt-1.5 font-hud-mono text-[10px] lg:text-[11px] uppercase tracking-[0.2em] text-stone-200/90 hud-text-shadow">
-              OM GAMES · Battlegrounds Account Login
+              OM GAMES · Quick Battlegrounds Login
             </span>
           </div>
 
@@ -111,25 +154,25 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
           </div>
         </div>
 
-        {/* Bottom Center BGMI / Free Fire Sign-In Deck */}
+        {/* Bottom Center Quick Google Login Deck */}
         <div className="relative z-10 px-4 pb-5 lg:px-10 lg:pb-10">
           <div className="max-w-md mx-auto">
             <div
               className="tactical-panel border p-4 lg:p-6 shadow-2xl"
               style={{
-                backgroundColor: 'rgba(11, 15, 22, 0.92)',
-                borderColor: 'rgba(245, 158, 11, 0.45)',
+                backgroundColor: 'rgba(11, 15, 22, 0.93)',
+                borderColor: 'rgba(245, 158, 11, 0.5)',
               }}
             >
-              <div className="text-center mb-4">
+              <div className="text-center mb-3.5">
                 <div className="font-hud-mono text-[10px] uppercase tracking-[0.22em] text-amber-400">
-                  Operative Authentication
+                  Quick Account Login
                 </div>
                 <h1 className="font-display text-xl lg:text-2xl font-bold uppercase tracking-wider text-white mt-0.5">
-                  Sign In To Deploy
+                  Choose Google Account
                 </h1>
-                <p className="text-xs text-stone-300 mt-1">
-                  Sync your callsign, rank tier, 3D operative &amp; online TDM identity across devices.
+                <p className="text-xs text-stone-300 mt-1 leading-snug">
+                  Tap Quick Login to view all Google accounts on your device, pick one to continue, and set your Battleground Name.
                 </p>
               </div>
 
@@ -144,29 +187,27 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
               )}
 
               <div className="space-y-2.5">
-                {/* Real Google Sign-In CTA */}
+                {/* Primary 1-Tap Google Account Chooser Quick Login */}
                 <button
                   type="button"
                   data-testid="btn-google-login"
                   disabled={authBusy}
                   onClick={onGoogleLogin}
-                  className="w-full min-h-[48px] px-4 py-3 flex items-center justify-center gap-3 font-display text-sm lg:text-base font-bold uppercase tracking-[0.14em] transition-transform active:scale-[0.99] disabled:opacity-60 shadow-xl"
-                  style={{
-                    background: 'linear-gradient(180deg, #fbbf24 0%, #f59e0b 55%, #d97706 100%)',
-                    color: '#0c0f14',
-                    border: '1px solid #fde68a',
-                  }}
+                  className="w-full min-h-[50px] px-4 py-3 flex items-center justify-center gap-3 bg-white hover:bg-stone-100 text-stone-950 font-display text-sm lg:text-base font-extrabold uppercase tracking-[0.12em] transition-transform active:scale-[0.99] disabled:opacity-60 shadow-xl border border-amber-300"
                 >
-                  <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" aria-hidden="true">
-                    <path
-                      fill="#0c0f14"
-                      d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.48-1.72 4.35-5.27 4.35-3.17 0-5.76-2.62-5.76-5.85s2.59-5.85 5.76-5.85c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.21 14.69 3.3 12.17 3.3 7.1 3.3 3 7.4 3 12.48s4.1 9.18 9.17 9.18c5.29 0 8.8-3.72 8.8-8.95 0-.6-.06-1.06-.14-1.61z"
-                    />
-                  </svg>
-                  <span>{authBusy ? 'Signing In...' : 'Sign In With Google'}</span>
+                  <GoogleColorLogo className="w-5 h-5 shrink-0" />
+                  <span>{authBusy ? 'Opening Google Accounts...' : 'Quick Login with Google'}</span>
                 </button>
 
-                {/* Guest Operative Login (BGMI / Free Fire Guest Flow) */}
+                <div className="flex items-center justify-center gap-2 font-hud-mono text-[10px] text-amber-300/90 uppercase tracking-wider">
+                  <span>1. Select Account</span>
+                  <span className="text-white/30">→</span>
+                  <span>2. Continue</span>
+                  <span className="text-white/30">→</span>
+                  <span>3. Enter Name</span>
+                </div>
+
+                {/* Guest Operative Login */}
                 <button
                   type="button"
                   data-testid="btn-guest-login"
@@ -188,7 +229,7 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
     );
   }
 
-  // ==================== STAGE 2: ENTER OPERATIVE NAME & CONFIRM (OVER LIVE 3D CHARACTER!) ====================
+  // ==================== STAGE 2: SELECTED GOOGLE ACCOUNT + ENTER NAME & CONFIRM ====================
   const validateDraft = (raw: string): string | null => {
     const trimmed = raw.trim();
     if (trimmed.length < 2) return 'Enter at least 2 characters for your operative name.';
@@ -215,48 +256,77 @@ export const LoginAndNameGate: React.FC<LoginAndNameGateProps> = ({
       data-testid="bgmi-name-gate"
       className="fixed inset-0 z-[65] pointer-events-none flex items-center justify-end p-3 lg:p-10 select-none"
     >
-      {/* Left/Top subtle brand crest while live 3D character stands unobstructed on the left/center! */}
+      {/* Left/Top subtle brand crest while live 3D character stands unobstructed on the left/center */}
       <div className="fixed left-3 top-3 lg:left-6 lg:top-6 pointer-events-none">
         <div className="font-display text-base lg:text-xl font-bold uppercase tracking-[0.18em] text-white hud-text-shadow">
-          DEADLY <span className="text-amber-400">WORLD</span>
+          MOBILE <span className="text-amber-400">INDIA</span>
         </div>
         <div className="font-hud-mono text-[10px] uppercase tracking-[0.18em] text-amber-300 hud-text-shadow">
           Create Operative Profile
         </div>
       </div>
 
-      {/* Right-Docked BGMI / Free Fire Character & Name Creation Panel (3D Character Visible Live!) */}
+      {/* Right-Docked Character & Name Creation Panel */}
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Create and confirm operative name"
         data-testid="bgmi-name-dialog"
-        className="pointer-events-auto w-full max-w-[330px] lg:max-w-[390px] max-h-[92vh] overflow-y-auto tactical-panel border p-4 lg:p-6 text-stone-100 shadow-2xl"
+        className="pointer-events-auto w-full max-w-[345px] lg:max-w-[400px] max-h-[92vh] overflow-y-auto tactical-panel border p-4 lg:p-6 text-stone-100 shadow-2xl"
         style={{
           backgroundColor: 'rgba(11, 15, 22, 0.95)',
           borderColor: 'rgba(245, 158, 11, 0.55)',
         }}
       >
-        <div className="flex items-start justify-between gap-2 pb-3 mb-3.5 border-b border-white/10">
-          <div>
-            <div className="font-hud-mono text-[10px] uppercase tracking-[0.18em] text-emerald-400">
-              {isGoogleUser ? `Google Linked · ${authEmail ?? 'Verified'}` : 'Guest Session'}
+        {/* Selected Google Account Strip with 1-Tap Change Account */}
+        <div className="flex items-center justify-between gap-2.5 pb-3 mb-3.5 border-b border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {isGoogleUser && authPhotoUrl ? (
+              <img
+                src={authPhotoUrl}
+                alt={authDisplayName ?? 'Google profile'}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 border border-emerald-400/70 object-cover shrink-0"
+              />
+            ) : isGoogleUser ? (
+              <div className="w-9 h-9 border border-emerald-400/60 bg-stone-900 flex items-center justify-center shrink-0">
+                <GoogleColorLogo className="w-4 h-4" />
+              </div>
+            ) : (
+              <div className="w-9 h-9 border border-amber-400/60 bg-stone-900 flex items-center justify-center shrink-0 text-amber-400">
+                <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                  <circle cx="12" cy="8" r="4" />
+                  <path d="M4 20c1.6-3.5 4.5-5 8-5s6.4 1.5 8 5" />
+                </svg>
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="font-hud-mono text-[10px] uppercase tracking-[0.14em] text-emerald-400 truncate">
+                {isGoogleUser ? (authDisplayName ?? 'Google Account Selected') : 'Guest Session'}
+              </div>
+              <div className="font-hud-mono text-[11px] text-stone-200 truncate">
+                {isGoogleUser ? (authEmail ?? 'Verified Google Account') : 'Local Operative'}
+              </div>
             </div>
-            <h2 className="font-display text-lg lg:text-xl font-bold uppercase tracking-wider text-white mt-0.5">
-              Set Operative Name
-            </h2>
           </div>
+
           <button
             type="button"
             data-testid="btn-name-switch-account"
-            onClick={onSwitchAccount}
-            className="px-2.5 py-1 bg-stone-800 hover:bg-stone-700 font-hud-mono text-[10px] uppercase text-stone-300 shrink-0"
+            disabled={authBusy}
+            onClick={isGoogleUser ? onGoogleLogin : onSwitchAccount}
+            className="px-2.5 py-1.5 bg-stone-800 hover:bg-stone-700 border border-white/15 font-hud-mono text-[10px] uppercase text-amber-300 shrink-0"
+            title={isGoogleUser ? 'Choose a different Google account' : 'Return to login'}
           >
-            Switch
+            {isGoogleUser ? 'Switch Google' : 'Back'}
           </button>
         </div>
 
-        {/* Choose Starting 3D Operative (Live 3D Preview!) */}
+        <h2 className="font-display text-lg lg:text-xl font-bold uppercase tracking-wider text-white mb-2.5">
+          Enter Your Game Name
+        </h2>
+
+        {/* Choose Starting 3D Operative */}
         <div className="mb-3.5">
           <div className="font-hud-mono text-[10px] uppercase tracking-wider text-stone-400 mb-1.5">
             Select 3D Lobby Character

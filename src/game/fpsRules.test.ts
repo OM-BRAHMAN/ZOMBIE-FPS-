@@ -850,11 +850,225 @@ test('interactive combat tutorial progresses through move, aim, kill zombie, rel
   assert.equal(tut.active, false);
 });
 
+test('hit marker color sanitization and critical headshot sound preset clamping work cleanly', async () => {
+  const {
+    DEFAULT_HIT_FEEDBACK,
+    HEADSHOT_SOUND_PRESETS,
+    HIT_MARKER_COLORS,
+    clampHitFeedback,
+    getHeadshotSoundPreset,
+    sanitizeHexColor,
+    sanitizeHeadshotSoundId,
+  } = await import('./fpsRules');
 
+  assert.ok(HIT_MARKER_COLORS.length >= 6);
+  assert.equal(HEADSHOT_SOUND_PRESETS.length, 6);
 
+  // Hex sanitization normalizes case and rejects malformed strings
+  assert.equal(sanitizeHexColor('  #22C55E  ', '#ffffff'), '#22c55e');
+  assert.equal(sanitizeHexColor('#fff', '#facc15'), '#facc15');
+  assert.equal(sanitizeHexColor('red', '#ef4444'), '#ef4444');
+  assert.equal(sanitizeHexColor(null, '#ef4444'), '#ef4444');
 
+  // Sound ID validation
+  assert.equal(sanitizeHeadshotSoundId('helmet_dink'), 'helmet_dink');
+  assert.equal(sanitizeHeadshotSoundId('silent'), 'silent');
+  assert.equal(sanitizeHeadshotSoundId('invalid_sfx'), DEFAULT_HIT_FEEDBACK.headshotSound);
 
+  // Full settings clamp
+  const custom = clampHitFeedback({
+    bodyHitColor: '#38BDF8',
+    headshotColor: '#E879F9',
+    headshotSound: 'bell',
+  });
+  assert.deepEqual(custom, {
+    bodyHitColor: '#38bdf8',
+    headshotColor: '#e879f9',
+    headshotSound: 'bell',
+  });
 
+  const fallback = clampHitFeedback({
+    bodyHitColor: 'not-a-color',
+    headshotColor: '123456',
+    headshotSound: 'unknown' as unknown as 'classic',
+  });
+  assert.deepEqual(fallback, DEFAULT_HIT_FEEDBACK);
+
+  assert.equal(getHeadshotSoundPreset('helmet_dink').label, 'Helmet Dink');
+  assert.equal(getHeadshotSoundPreset('crunch').label, 'Heavy Crunch');
+});
+
+test('1v1 5-round Red Cage clamps players inside spawn cages until open and scores rounds cleanly', async () => {
+  const {
+    DUEL_BLUE_SPAWN,
+    DUEL_CAGE_HALF_SIZE,
+    DUEL_RED_SPAWN,
+    DUEL_TOTAL_ROUNDS,
+    DUEL_WIN_TARGET,
+    clampPlayerInsideRedCage,
+    evaluateDuelRoundOutcome,
+  } = await import('./fpsRules');
+
+  assert.equal(DUEL_TOTAL_ROUNDS, 5);
+  assert.equal(DUEL_WIN_TARGET, 3);
+
+  // Red player trying to sprint outside the Red Cage gets clamped inside the laser perimeter
+  const clampedRed = clampPlayerInsideRedCage(15, 0, 'red', 0.45);
+  assert.ok(
+    Math.abs(clampedRed.x - DUEL_RED_SPAWN.x) <= DUEL_CAGE_HALF_SIZE - 0.45 + 0.001,
+    'Red player must remain within Red Cage X bounds while locked',
+  );
+  assert.ok(
+    Math.abs(clampedRed.z - DUEL_RED_SPAWN.z) <= DUEL_CAGE_HALF_SIZE - 0.45 + 0.001,
+    'Red player must remain within Red Cage Z bounds while locked',
+  );
+
+  // Blue player trying to escape the opposite Red Cage gets clamped cleanly inside Blue spawn cage
+  const clampedBlue = clampPlayerInsideRedCage(-10, 5, 'blue', 0.45);
+  assert.ok(
+    Math.abs(clampedBlue.x - DUEL_BLUE_SPAWN.x) <= DUEL_CAGE_HALF_SIZE - 0.45 + 0.001,
+  );
+  assert.ok(
+    Math.abs(clampedBlue.z - DUEL_BLUE_SPAWN.z) <= DUEL_CAGE_HALF_SIZE - 0.45 + 0.001,
+  );
+
+  // Round 1: Red kills Blue -> score 1-0, match continues to Round 2
+  const r1 = evaluateDuelRoundOutcome({ redScore: 0, blueScore: 0, winnerTeam: 'red', currentRound: 1 });
+  assert.equal(r1.nextRedScore, 1);
+  assert.equal(r1.nextBlueScore, 0);
+  assert.equal(r1.isMatchOver, false);
+  assert.equal(r1.matchWinnerTeam, null);
+
+  // Round 4: Red leads 2-1 and wins Round 4 -> 3-1 Victory!
+  const r4 = evaluateDuelRoundOutcome({ redScore: 2, blueScore: 1, winnerTeam: 'red', currentRound: 4 });
+  assert.equal(r4.nextRedScore, 3);
+  assert.equal(r4.nextBlueScore, 1);
+  assert.equal(r4.isMatchOver, true);
+  assert.equal(r4.matchWinnerTeam, 'red');
+
+  // Round 5 decider: 2-2 -> Blue kills Red -> 2-3 Blue Victory!
+  const r5 = evaluateDuelRoundOutcome({ redScore: 2, blueScore: 2, winnerTeam: 'blue', currentRound: 5 });
+  assert.equal(r5.nextRedScore, 2);
+  assert.equal(r5.nextBlueScore, 3);
+  assert.equal(r5.isMatchOver, true);
+  assert.equal(r5.matchWinnerTeam, 'blue');
+});
+
+test('per-button HUD editor customizes individual Fire/Aim position, size & opacity and pauses only offline games', async () => {
+  const {
+    DEFAULT_HUD_LAYOUT,
+    resetSingleHudControl,
+    shouldPauseSimulationDuringHudEdit,
+    updateSingleHudControl,
+  } = await import('./fpsRules');
+
+  // Customize only the Right Fire button without affecting Aim or Joystick
+  const withFire = updateSingleHudControl(DEFAULT_HUD_LAYOUT, 'fire_right', {
+    x: -140,
+    y: -95,
+    scale: 1.55,
+    opacity: 0.65,
+  });
+  assert.deepEqual(withFire.controls.fire_right, {
+    x: -140,
+    y: -95,
+    scale: 1.55,
+    opacity: 0.65,
+  });
+  assert.deepEqual(withFire.controls.ads, { x: 0, y: 0, scale: 1, opacity: 1 });
+
+  // Customize Aim button with out-of-range values -> clamps cleanly
+  const withAim = updateSingleHudControl(withFire, 'ads', {
+    x: 999,
+    y: -800,
+    scale: 3.0,
+    opacity: 0.05,
+  });
+  assert.deepEqual(withAim.controls.ads, {
+    x: 540,
+    y: -360,
+    scale: 1.85,
+    opacity: 0.25,
+  });
+  // Right Fire stays untouched
+  assert.equal(withAim.controls.fire_right.x, -140);
+
+  // Resetting a single button resets ONLY that button
+  const afterResetAim = resetSingleHudControl(withAim, 'ads');
+  assert.deepEqual(afterResetAim.controls.ads, { x: 0, y: 0, scale: 1, opacity: 1 });
+  assert.equal(afterResetAim.controls.fire_right.scale, 1.55);
+
+  // Offline solo game MUST pause while editing HUD; Online multiplayer MUST stay live!
+  assert.equal(shouldPauseSimulationDuringHudEdit('solo', true), true);
+  assert.equal(shouldPauseSimulationDuringHudEdit('solo', false), false);
+  assert.equal(shouldPauseSimulationDuringHudEdit('multiplayer', true), false);
+  assert.equal(shouldPauseSimulationDuringHudEdit('multiplayer', false), false);
+});
+
+test('TDM victory target, match XP rank badge promotion, and celebratory particle physics work cleanly', async () => {
+  const {
+    DEFAULT_CAREER_PROFILE,
+    TDM_WIN_TARGET,
+    computeMatchRankSummary,
+    createCelebrationParticles,
+    evaluateTdmVictory,
+    stepCelebrationParticles,
+  } = await import('./fpsRules');
+
+  // TDM victory evaluation
+  assert.equal(TDM_WIN_TARGET, 20);
+  assert.deepEqual(evaluateTdmVictory({ redScore: 19, blueScore: 18 }), {
+    isMatchOver: false,
+    winnerTeam: null,
+  });
+  assert.deepEqual(evaluateTdmVictory({ redScore: 20, blueScore: 14 }), {
+    isMatchOver: true,
+    winnerTeam: 'red',
+  });
+  assert.deepEqual(evaluateTdmVictory({ redScore: 15, blueScore: 20 }), {
+    isMatchOver: true,
+    winnerTeam: 'blue',
+  });
+
+  // Rank badge XP bonus & tier promotion (Bronze -> Silver at 350 XP)
+  const nearSilver = {
+    ...DEFAULT_CAREER_PROFILE,
+    totalKills: 10, // 250 XP -> Bronze Lv 2
+    totalHeadshots: 0,
+    matchesPlayed: 0,
+  };
+  const duelWin = computeMatchRankSummary(nearSilver, {
+    mode: 'duel_1v1',
+    won: true,
+    kills: 3,
+    headshots: 2,
+    scoreMargin: 2,
+  });
+  assert.equal(duelWin.before.tierName, 'Bronze');
+  assert.equal(duelWin.after.tierName, 'Silver');
+  assert.equal(duelWin.tierPromoted, true);
+  assert.equal(duelWin.leveledUp, true);
+  assert.equal(duelWin.badge.id, 'silver');
+  assert.ok(duelWin.xpEarned >= 300);
+
+  // Victory vs Defeat celebratory particles spawn and step deterministically
+  const particles = createCelebrationParticles({
+    width: 1280,
+    height: 720,
+    victory: true,
+    accentColors: ['#facc15', '#38bdf8'],
+    count: 48,
+  });
+  assert.equal(particles.length, 48);
+  assert.ok(particles.some((p) => p.kind === 'burst'));
+  assert.ok(particles.some((p) => p.kind === 'confetti'));
+  assert.ok(particles.some((p) => p.kind === 'spark'));
+
+  const initialY = particles[0].y;
+  stepCelebrationParticles(particles, 0.032, 1280, 720);
+  assert.notEqual(particles[0].y, initialY);
+  assert.ok(particles.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.alpha >= 0 && p.alpha <= 1));
+});
 
 
 

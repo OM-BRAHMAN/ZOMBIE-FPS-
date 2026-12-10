@@ -785,6 +785,73 @@ export interface HudOffset {
   y: number;
 }
 
+export type HudControlId =
+  | 'fire_right'
+  | 'fire_left'
+  | 'ads'
+  | 'joystick'
+  | 'sprint'
+  | 'jump'
+  | 'crouch'
+  | 'reload'
+  | 'medkit'
+  | 'grenade'
+  | 'weapons'
+  | 'vitals';
+
+export interface HudControlConfig {
+  x: number; // -540 .. 540 px offset from default anchor
+  y: number; // -360 .. 360 px offset from default anchor
+  scale: number; // 0.55 .. 1.85 individual button size multiplier
+  opacity: number; // 0.25 .. 1.0 individual button opacity
+}
+
+export interface HudControlMeta {
+  id: HudControlId;
+  label: string;
+  shortLabel: string;
+  touchOnly?: boolean;
+}
+
+export const HUD_CONTROL_META: readonly HudControlMeta[] = [
+  { id: 'fire_right', label: 'Right Fire', shortLabel: 'R-FIRE', touchOnly: true },
+  { id: 'fire_left', label: 'Left Fire', shortLabel: 'L-FIRE', touchOnly: true },
+  { id: 'ads', label: 'Aim / Scope', shortLabel: 'AIM', touchOnly: true },
+  { id: 'joystick', label: 'Joystick', shortLabel: 'JOY', touchOnly: true },
+  { id: 'sprint', label: 'Sprint Lock', shortLabel: 'SPRINT', touchOnly: true },
+  { id: 'jump', label: 'Jump', shortLabel: 'JUMP', touchOnly: true },
+  { id: 'crouch', label: 'Crouch', shortLabel: 'CROUCH', touchOnly: true },
+  { id: 'reload', label: 'Reload', shortLabel: 'RELOAD', touchOnly: true },
+  { id: 'medkit', label: 'Medkit', shortLabel: 'MEDKIT' },
+  { id: 'grenade', label: 'Grenade', shortLabel: 'FRAG' },
+  { id: 'weapons', label: 'Weapon Deck', shortLabel: 'GUNS' },
+  { id: 'vitals', label: 'Match Bar', shortLabel: 'STATS' },
+] as const;
+
+export const DEFAULT_HUD_CONTROL_CONFIG: HudControlConfig = {
+  x: 0,
+  y: 0,
+  scale: 1,
+  opacity: 1,
+};
+
+export function createDefaultHudControls(): Record<HudControlId, HudControlConfig> {
+  return {
+    fire_right: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    fire_left: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    ads: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    joystick: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    sprint: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    jump: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    crouch: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    reload: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    medkit: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    grenade: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    weapons: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    vitals: { ...DEFAULT_HUD_CONTROL_CONFIG },
+  };
+}
+
 export interface HudLayoutSettings {
   visible: boolean;
   minimalMode: boolean;
@@ -796,6 +863,7 @@ export interface HudLayoutSettings {
     weapons: HudOffset;
     vitals: HudOffset;
   };
+  controls: Record<HudControlId, HudControlConfig>;
 }
 
 export const DEFAULT_HUD_LAYOUT: HudLayoutSettings = {
@@ -809,13 +877,36 @@ export const DEFAULT_HUD_LAYOUT: HudLayoutSettings = {
     weapons: { x: 0, y: 0 },
     vitals: { x: 0, y: 0 },
   },
+  controls: createDefaultHudControls(),
 };
+
+export function clampHudControlConfig(cfg?: Partial<HudControlConfig>): HudControlConfig {
+  const xNum = Number(cfg?.x ?? 0);
+  const yNum = Number(cfg?.y ?? 0);
+  const scaleNum = Number(cfg?.scale ?? 1);
+  const opacityNum = Number(cfg?.opacity ?? 1);
+  return {
+    x: Math.round(Math.max(-540, Math.min(540, Number.isFinite(xNum) ? xNum : 0))),
+    y: Math.round(Math.max(-360, Math.min(360, Number.isFinite(yNum) ? yNum : 0))),
+    scale: Number(
+      Math.max(0.55, Math.min(1.85, Number.isFinite(scaleNum) && scaleNum > 0 ? scaleNum : 1)).toFixed(2),
+    ),
+    opacity: Number(
+      Math.max(0.25, Math.min(1, Number.isFinite(opacityNum) && opacityNum > 0 ? opacityNum : 1)).toFixed(2),
+    ),
+  };
+}
 
 export function clampHudLayout(layout: Partial<HudLayoutSettings>): HudLayoutSettings {
   const clampOffset = (o?: Partial<HudOffset>): HudOffset => ({
     x: Math.max(-220, Math.min(220, Number(o?.x ?? 0) || 0)),
     y: Math.max(-180, Math.min(180, Number(o?.y ?? 0) || 0)),
   });
+  const srcControls = (layout.controls ?? {}) as Partial<Record<HudControlId, Partial<HudControlConfig>>>;
+  const controls = createDefaultHudControls();
+  for (const meta of HUD_CONTROL_META) {
+    controls[meta.id] = clampHudControlConfig(srcControls[meta.id]);
+  }
   return {
     visible: layout.visible ?? true,
     minimalMode: layout.minimalMode ?? false,
@@ -827,7 +918,42 @@ export function clampHudLayout(layout: Partial<HudLayoutSettings>): HudLayoutSet
       weapons: clampOffset(layout.offsets?.weapons),
       vitals: clampOffset(layout.offsets?.vitals),
     },
+    controls,
   };
+}
+
+export function updateSingleHudControl(
+  layout: HudLayoutSettings,
+  id: HudControlId,
+  patch: Partial<HudControlConfig>,
+): HudLayoutSettings {
+  const prev = layout.controls?.[id] ?? DEFAULT_HUD_CONTROL_CONFIG;
+  return clampHudLayout({
+    ...layout,
+    controls: {
+      ...layout.controls,
+      [id]: clampHudControlConfig({ ...prev, ...patch }),
+    },
+  });
+}
+
+export function resetSingleHudControl(
+  layout: HudLayoutSettings,
+  id: HudControlId,
+): HudLayoutSettings {
+  return updateSingleHudControl(layout, id, { ...DEFAULT_HUD_CONTROL_CONFIG });
+}
+
+/**
+ * While editing HUD controls:
+ * - Offline / Solo mode pauses background gameplay simulation so zombies cannot attack.
+ * - Online Multiplayer (TDM / 1v1 Red Cage) keeps the live match running in real time.
+ */
+export function shouldPauseSimulationDuringHudEdit(
+  mode: 'solo' | 'multiplayer',
+  editingHud: boolean,
+): boolean {
+  return editingHud && mode === 'solo';
 }
 
 // ============================================================
@@ -2384,8 +2510,582 @@ export function stepCombatTutorial(
   return { stepAdvanced, launchWave1Now: false };
 }
 
+// ============================================================
+// Hit Marker Colors & Critical Headshot Sound Customization
+// ============================================================
 
+export type HeadshotSoundId =
+  | 'classic'
+  | 'helmet_dink'
+  | 'crunch'
+  | 'bell'
+  | 'arcade'
+  | 'silent';
 
+export interface HeadshotSoundPreset {
+  id: HeadshotSoundId;
+  label: string;
+  tagline: string;
+}
 
+export const HEADSHOT_SOUND_PRESETS: readonly HeadshotSoundPreset[] = [
+  { id: 'classic', label: 'Classic Ping', tagline: 'Crisp tactical ping' },
+  { id: 'helmet_dink', label: 'Helmet Dink', tagline: 'Steel metallic ring' },
+  { id: 'crunch', label: 'Heavy Crunch', tagline: 'Sharp bone snap + sub' },
+  { id: 'bell', label: 'Tactical Bell', tagline: 'Bright dual chime' },
+  { id: 'arcade', label: 'Laser Crit', tagline: 'Rising synth sparkle' },
+  { id: 'silent', label: 'Visual Only', tagline: 'No extra crit ping' },
+] as const;
+
+export interface HitMarkerColorSwatch {
+  id: string;
+  label: string;
+  hex: string;
+}
+
+export const HIT_MARKER_COLORS: readonly HitMarkerColorSwatch[] = [
+  { id: 'white', label: 'White', hex: '#ffffff' },
+  { id: 'gold', label: 'Gold', hex: '#facc15' },
+  { id: 'crimson', label: 'Crimson', hex: '#ef4444' },
+  { id: 'emerald', label: 'Emerald', hex: '#22c55e' },
+  { id: 'cyan', label: 'Cyan', hex: '#38bdf8' },
+  { id: 'orange', label: 'Orange', hex: '#f97316' },
+  { id: 'magenta', label: 'Magenta', hex: '#e879f9' },
+] as const;
+
+export interface HitFeedbackSettings {
+  bodyHitColor: string;
+  headshotColor: string;
+  headshotSound: HeadshotSoundId;
+}
+
+export const DEFAULT_HIT_FEEDBACK: HitFeedbackSettings = {
+  bodyHitColor: '#facc15',
+  headshotColor: '#ef4444',
+  headshotSound: 'classic',
+};
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+export function sanitizeHexColor(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!HEX_COLOR_RE.test(trimmed)) return fallback;
+  return trimmed.toLowerCase();
+}
+
+export function sanitizeHeadshotSoundId(raw: unknown): HeadshotSoundId {
+  if (typeof raw === 'string') {
+    const match = HEADSHOT_SOUND_PRESETS.find((p) => p.id === raw);
+    if (match) return match.id;
+  }
+  return DEFAULT_HIT_FEEDBACK.headshotSound;
+}
+
+export function getHeadshotSoundPreset(id: HeadshotSoundId): HeadshotSoundPreset {
+  return HEADSHOT_SOUND_PRESETS.find((p) => p.id === id) ?? HEADSHOT_SOUND_PRESETS[0];
+}
+
+export function clampHitFeedback(
+  partial?: Partial<HitFeedbackSettings> | null,
+): HitFeedbackSettings {
+  return {
+    bodyHitColor: sanitizeHexColor(partial?.bodyHitColor, DEFAULT_HIT_FEEDBACK.bodyHitColor),
+    headshotColor: sanitizeHexColor(partial?.headshotColor, DEFAULT_HIT_FEEDBACK.headshotColor),
+    headshotSound: sanitizeHeadshotSoundId(partial?.headshotSound),
+  };
+}
+
+// ============================================================
+// 1v1 5-Round Red Cage Duel Rules & Quick Tactical Chat
+// ============================================================
+
+export const DUEL_TOTAL_ROUNDS = 5;
+export const DUEL_WIN_TARGET = 3;
+export const DUEL_CAGE_SECONDS = 5;
+export const DUEL_CAGE_HALF_SIZE = 2.6;
+
+export const DUEL_RED_SPAWN = { x: 0, z: 20, yaw: 0 } as const;
+export const DUEL_BLUE_SPAWN = { x: 0, z: -20, yaw: Math.PI } as const;
+
+export type DuelPhase = 'waiting' | 'cage_countdown' | 'fighting' | 'round_end' | 'match_end';
+
+export interface DuelHudSnapshot {
+  active: boolean;
+  phase: DuelPhase;
+  round: number;
+  totalRounds: number;
+  winTarget: number;
+  cageSecondsLeft: number;
+  cageOpen: boolean;
+  redName: string;
+  blueName: string;
+  redScore: number;
+  blueScore: number;
+  roundHistory: Array<'red' | 'blue'>;
+  lastRoundWinnerName: string | null;
+  lastRoundWinnerTeam: 'red' | 'blue' | null;
+  lastRoundLoserName: string | null;
+  lastRoundWeapon: string | null;
+  lastRoundHeadshot: boolean;
+  matchWinnerName: string | null;
+  matchWinnerTeam: 'red' | 'blue' | null;
+  fightBannerTimer: number;
+}
+
+export const INITIAL_DUEL_HUD: DuelHudSnapshot = {
+  active: false,
+  phase: 'waiting',
+  round: 1,
+  totalRounds: DUEL_TOTAL_ROUNDS,
+  winTarget: DUEL_WIN_TARGET,
+  cageSecondsLeft: DUEL_CAGE_SECONDS,
+  cageOpen: false,
+  redName: 'RED',
+  blueName: 'BLUE',
+  redScore: 0,
+  blueScore: 0,
+  roundHistory: [],
+  lastRoundWinnerName: null,
+  lastRoundWinnerTeam: null,
+  lastRoundLoserName: null,
+  lastRoundWeapon: null,
+  lastRoundHeadshot: false,
+  matchWinnerName: null,
+  matchWinnerTeam: null,
+  fightBannerTimer: 0,
+};
+
+export function clampPlayerInsideRedCage(
+  x: number,
+  z: number,
+  team: 'red' | 'blue',
+  halfSize = DUEL_CAGE_HALF_SIZE,
+): { x: number; z: number } {
+  const center = team === 'red' ? DUEL_RED_SPAWN : DUEL_BLUE_SPAWN;
+  const margin = Math.max(0.6, halfSize - 0.55);
+  return {
+    x: Math.max(center.x - margin, Math.min(center.x + margin, x)),
+    z: Math.max(center.z - margin, Math.min(center.z + margin, z)),
+  };
+}
+
+export function evaluateDuelRoundOutcome(params: {
+  redScore: number;
+  blueScore: number;
+  winnerTeam: 'red' | 'blue';
+  currentRound: number;
+  totalRounds?: number;
+  winTarget?: number;
+}): {
+  nextRedScore: number;
+  nextBlueScore: number;
+  isMatchOver: boolean;
+  matchWinnerTeam: 'red' | 'blue' | null;
+  nextRound: number;
+} {
+  const totalRounds = params.totalRounds ?? DUEL_TOTAL_ROUNDS;
+  const winTarget = params.winTarget ?? DUEL_WIN_TARGET;
+  const nextRedScore = params.redScore + (params.winnerTeam === 'red' ? 1 : 0);
+  const nextBlueScore = params.blueScore + (params.winnerTeam === 'blue' ? 1 : 0);
+
+  let matchWinnerTeam: 'red' | 'blue' | null = null;
+  if (nextRedScore >= winTarget) {
+    matchWinnerTeam = 'red';
+  } else if (nextBlueScore >= winTarget) {
+    matchWinnerTeam = 'blue';
+  } else if (params.currentRound >= totalRounds) {
+    matchWinnerTeam = nextRedScore >= nextBlueScore ? 'red' : 'blue';
+  }
+
+  return {
+    nextRedScore,
+    nextBlueScore,
+    isMatchOver: matchWinnerTeam !== null,
+    matchWinnerTeam,
+    nextRound: Math.min(totalRounds, params.currentRound + 1),
+  };
+}
+
+export const QUICK_CHAT_PRESETS: readonly string[] = [
+  'Nice Shot!',
+  '1v1 Come!',
+  'Watch Out!',
+  'Rush Now!',
+  'GG Well Played!',
+] as const;
+
+// ==================== TDM VICTORY, ANIMATED RANK BADGES & CELEBRATION FX ====================
+
+export const TDM_WIN_TARGET = 20;
+
+export interface TdmVictorySnapshot {
+  active: boolean;
+  winnerTeam: 'red' | 'blue' | null;
+  redScore: number;
+  blueScore: number;
+  targetScore: number;
+  mvpName: string | null;
+  mvpKills: number;
+  mvpTeam: 'red' | 'blue' | null;
+}
+
+export const INITIAL_TDM_VICTORY: TdmVictorySnapshot = {
+  active: false,
+  winnerTeam: null,
+  redScore: 0,
+  blueScore: 0,
+  targetScore: TDM_WIN_TARGET,
+  mvpName: null,
+  mvpKills: 0,
+  mvpTeam: null,
+};
+
+export function evaluateTdmVictory(params: {
+  redScore: number;
+  blueScore: number;
+  targetScore?: number;
+}): { isMatchOver: boolean; winnerTeam: 'red' | 'blue' | null } {
+  const target = Math.max(1, Math.floor(params.targetScore ?? TDM_WIN_TARGET));
+  if (params.redScore >= target) {
+    return { isMatchOver: true, winnerTeam: 'red' };
+  }
+  if (params.blueScore >= target) {
+    return { isMatchOver: true, winnerTeam: 'blue' };
+  }
+  return { isMatchOver: false, winnerTeam: null };
+}
+
+export type RankTierId =
+  | 'bronze'
+  | 'silver'
+  | 'gold'
+  | 'platinum'
+  | 'diamond'
+  | 'crown'
+  | 'ace'
+  | 'conqueror';
+
+export interface RankBadgeMeta {
+  id: RankTierId;
+  name: string;
+  primaryColor: string;
+  secondaryColor: string;
+  glowColor: string;
+  stars: number;
+}
+
+export const RANK_BADGE_META: Record<RankTierId, RankBadgeMeta> = {
+  bronze: {
+    id: 'bronze',
+    name: 'Bronze',
+    primaryColor: '#cd7f32',
+    secondaryColor: '#7c4516',
+    glowColor: 'rgba(205, 127, 50, 0.55)',
+    stars: 1,
+  },
+  silver: {
+    id: 'silver',
+    name: 'Silver',
+    primaryColor: '#e2e8f0',
+    secondaryColor: '#64748b',
+    glowColor: 'rgba(203, 213, 225, 0.55)',
+    stars: 2,
+  },
+  gold: {
+    id: 'gold',
+    name: 'Gold',
+    primaryColor: '#facc15',
+    secondaryColor: '#b45309',
+    glowColor: 'rgba(250, 204, 21, 0.65)',
+    stars: 3,
+  },
+  platinum: {
+    id: 'platinum',
+    name: 'Platinum',
+    primaryColor: '#38bdf8',
+    secondaryColor: '#0369a1',
+    glowColor: 'rgba(56, 189, 248, 0.65)',
+    stars: 3,
+  },
+  diamond: {
+    id: 'diamond',
+    name: 'Diamond',
+    primaryColor: '#818cf8',
+    secondaryColor: '#4338ca',
+    glowColor: 'rgba(129, 140, 248, 0.7)',
+    stars: 4,
+  },
+  crown: {
+    id: 'crown',
+    name: 'Crown',
+    primaryColor: '#f472b6',
+    secondaryColor: '#9d174d',
+    glowColor: 'rgba(244, 114, 182, 0.7)',
+    stars: 4,
+  },
+  ace: {
+    id: 'ace',
+    name: 'Ace',
+    primaryColor: '#fb923c',
+    secondaryColor: '#c2410c',
+    glowColor: 'rgba(251, 146, 60, 0.75)',
+    stars: 5,
+  },
+  conqueror: {
+    id: 'conqueror',
+    name: 'Conqueror',
+    primaryColor: '#facc15',
+    secondaryColor: '#dc2626',
+    glowColor: 'rgba(239, 68, 68, 0.78)',
+    stars: 5,
+  },
+};
+
+export function getRankBadgeMeta(tierName: string): RankBadgeMeta {
+  const key = tierName.trim().toLowerCase() as RankTierId;
+  return RANK_BADGE_META[key] ?? RANK_BADGE_META.bronze;
+}
+
+export interface MatchRankSummary {
+  before: RankTierInfo;
+  after: RankTierInfo;
+  badge: RankBadgeMeta;
+  xpEarned: number;
+  leveledUp: boolean;
+  tierPromoted: boolean;
+  previousTierName: string;
+}
+
+export function computeMatchRankSummary(
+  profile: CareerProfile,
+  params: {
+    mode: 'duel_1v1' | 'tdm';
+    won: boolean;
+    kills: number;
+    headshots: number;
+    scoreMargin: number;
+  },
+): MatchRankSummary {
+  const before = computeRankTier(profile);
+  const safeKills = Math.max(0, Math.floor(params.kills));
+  const safeHeadshots = Math.max(0, Math.floor(params.headshots));
+  const safeMargin = Math.max(0, Math.floor(params.scoreMargin));
+
+  const baseOutcomeXp = params.mode === 'duel_1v1'
+    ? params.won
+      ? 220
+      : 75
+    : params.won
+      ? 260
+      : 90;
+  const xpEarned =
+    baseOutcomeXp + safeKills * 25 + safeHeadshots * 15 + Math.min(100, safeMargin * 15);
+
+  const afterXp = before.xp + xpEarned;
+  const xpPerLevel = 250;
+  const afterLevel = Math.floor(afterXp / xpPerLevel) + 1;
+  const currentLevelBase = (afterLevel - 1) * xpPerLevel;
+  const afterNextLevelXp = afterLevel * xpPerLevel;
+  const afterProgress = Number(((afterXp - currentLevelBase) / xpPerLevel).toFixed(3));
+
+  let afterTier = RANK_TIERS[0];
+  for (const candidate of RANK_TIERS) {
+    if (afterXp >= candidate.minXp) afterTier = candidate;
+  }
+
+  const after: RankTierInfo = {
+    tierName: afterTier.name,
+    tierColor: afterTier.color,
+    level: afterLevel,
+    xp: afterXp,
+    nextLevelXp: afterNextLevelXp,
+    levelProgress: afterProgress,
+  };
+
+  return {
+    before,
+    after,
+    badge: getRankBadgeMeta(after.tierName),
+    xpEarned,
+    leveledUp: after.level > before.level,
+    tierPromoted: after.tierName !== before.tierName,
+    previousTierName: before.tierName,
+  };
+}
+
+export type CelebrationParticleKind = 'confetti' | 'spark' | 'burst';
+
+export interface CelebrationParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  rotation: number;
+  rotationSpeed: number;
+  flipPhase: number;
+  flipSpeed: number;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  kind: CelebrationParticleKind;
+}
+
+export function createCelebrationParticles(params: {
+  width: number;
+  height: number;
+  victory: boolean;
+  accentColors: readonly string[];
+  count?: number;
+}): CelebrationParticle[] {
+  const w = Math.max(320, params.width);
+  const h = Math.max(240, params.height);
+  const count = Math.max(12, Math.min(140, params.count ?? (params.victory ? 76 : 30)));
+  const palette =
+    params.accentColors.length > 0
+      ? params.accentColors
+      : params.victory
+        ? ['#facc15', '#f59e0b', '#34d399', '#ffffff']
+        : ['#ef4444', '#f87171', '#94a3b8'];
+
+  const particles: CelebrationParticle[] = [];
+
+  // Deterministic pseudo-random helper so initial bursts look sculpted & unit-testable
+  let seed = params.victory ? 1337 : 4209;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let i = 0; i < count; i++) {
+    const color = palette[i % palette.length];
+    if (params.victory && i < Math.floor(count * 0.42)) {
+      // Dual flanking esports cannons on left & right of the victory card
+      const fromLeft = i % 2 === 0;
+      const originX = fromLeft ? w * 0.14 : w * 0.86;
+      const originY = h * 0.62;
+      const baseAngle = fromLeft ? -Math.PI * 0.34 : -Math.PI * 0.66;
+      const angle = baseAngle + (nextRand() - 0.5) * 0.72;
+      const speed = 210 + nextRand() * 290;
+      particles.push({
+        x: originX + (nextRand() - 0.5) * 24,
+        y: originY + (nextRand() - 0.5) * 24,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        size: 4.2 + nextRand() * 5.0,
+        rotation: angle,
+        rotationSpeed: (nextRand() - 0.5) * 9,
+        flipPhase: nextRand() * Math.PI * 2,
+        flipSpeed: 4.5 + nextRand() * 6,
+        alpha: 1,
+        life: 0,
+        maxLife: 1.8 + nextRand() * 1.4,
+        color,
+        kind: 'burst',
+      });
+    } else if (params.victory && i < Math.floor(count * 0.82)) {
+      // Metallic tumbling confetti ribbons cascading across the entire viewport (already mid-air on frame 1)
+      particles.push({
+        x: nextRand() * w,
+        y: -30 + nextRand() * (h * 0.95),
+        vx: (nextRand() - 0.5) * 72,
+        vy: 62 + nextRand() * 98,
+        size: 6.2 + nextRand() * 6.0,
+        rotation: nextRand() * Math.PI * 2,
+        rotationSpeed: (nextRand() - 0.5) * 6.2,
+        flipPhase: nextRand() * Math.PI * 2,
+        flipSpeed: 3.8 + nextRand() * 5.2,
+        alpha: 0.94,
+        life: nextRand() * 1.8,
+        maxLife: 4.5 + nextRand() * 3.0,
+        color,
+        kind: 'confetti',
+      });
+    } else {
+      // Rising golden/crimson celebratory embers distributed vertically so frame 1 glows immediately
+      particles.push({
+        x: nextRand() * w,
+        y: h * 0.25 + nextRand() * (h * 0.82),
+        vx: (nextRand() - 0.5) * 38,
+        vy: -(42 + nextRand() * 78),
+        size: 2.8 + nextRand() * 3.6,
+        rotation: 0,
+        rotationSpeed: 0,
+        flipPhase: nextRand() * Math.PI * 2,
+        flipSpeed: 2.6 + nextRand() * 3.2,
+        alpha: 0.9,
+        life: nextRand() * 1.8,
+        maxLife: 3.2 + nextRand() * 2.8,
+        color,
+        kind: 'spark',
+      });
+    }
+  }
+
+  return particles;
+}
+
+export function stepCelebrationParticles(
+  particles: CelebrationParticle[],
+  dt: number,
+  width: number,
+  height: number,
+): void {
+  const clampedDt = Math.max(0, Math.min(0.05, dt));
+  const w = Math.max(320, width);
+  const h = Math.max(240, height);
+
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    p.life += clampedDt;
+    p.rotation += p.rotationSpeed * clampedDt;
+    p.flipPhase += p.flipSpeed * clampedDt;
+
+    if (p.kind === 'burst') {
+      p.vx *= Math.pow(0.36, clampedDt);
+      p.vy = p.vy * Math.pow(0.45, clampedDt) + 175 * clampedDt;
+      p.x += p.vx * clampedDt;
+      p.y += p.vy * clampedDt;
+      const ratio = p.life / p.maxLife;
+      p.alpha = Math.max(0, 1 - ratio * ratio);
+      if (p.life >= p.maxLife) {
+        // Re-fire alternating left/right celebratory starburst cannons
+        const fromLeft = i % 2 === 0;
+        const baseAngle = fromLeft ? -Math.PI * 0.34 : -Math.PI * 0.66;
+        const spread = (((i * 31) % 100) / 100 - 0.5) * 0.72;
+        const angle = baseAngle + spread;
+        const speed = 200 + ((i * 43) % 210);
+        p.x = fromLeft ? w * 0.14 : w * 0.86;
+        p.y = h * 0.62;
+        p.vx = Math.cos(angle) * speed;
+        p.vy = Math.sin(angle) * speed;
+        p.life = 0;
+        p.alpha = 1;
+      }
+    } else if (p.kind === 'confetti') {
+      p.x += (p.vx + Math.sin(p.flipPhase * 0.7) * 26) * clampedDt;
+      p.y += p.vy * clampedDt;
+      p.alpha = 0.92;
+      if (p.y > h + 24) {
+        p.y = -18;
+        p.x = ((p.x + w * 0.37) % w + w) % w;
+        p.life = 0;
+      }
+    } else {
+      // Rising glowing sparks
+      p.x += (p.vx + Math.sin(p.flipPhase) * 14) * clampedDt;
+      p.y += p.vy * clampedDt;
+      const ratio = Math.min(1, p.life / p.maxLife);
+      p.alpha = Math.sin(ratio * Math.PI) * 0.88;
+      if (p.y < -20 || p.life >= p.maxLife) {
+        p.y = h + 12;
+        p.x = ((p.x + w * 0.29) % w + w) % w;
+        p.life = 0;
+      }
+    }
+  }
+}
 
 

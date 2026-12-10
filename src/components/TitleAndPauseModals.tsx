@@ -1,10 +1,16 @@
 import React from 'react';
 import type { HudSnapshot } from '../game/fpsEngine';
 import {
+  DEFAULT_HIT_FEEDBACK,
   getGraphicsModePreset,
+  getHeadshotSoundPreset,
   GRAPHICS_MODES,
+  HEADSHOT_SOUND_PRESETS,
+  HIT_MARKER_COLORS,
   type AudioMixSettings,
   type GraphicsModeId,
+  type HeadshotSoundId,
+  type HitFeedbackSettings,
   type HudLayoutSettings,
 } from '../game/fpsRules';
 
@@ -14,6 +20,7 @@ interface TitleAndPauseModalsProps {
   detectedDevice: 'mobile' | 'pc';
   audioMix: AudioMixSettings;
   graphicsMode: GraphicsModeId;
+  hitFeedback: HitFeedbackSettings;
   touchSensitivity: number;
   hudLayout: HudLayoutSettings;
   settingsOpen: boolean;
@@ -28,6 +35,8 @@ interface TitleAndPauseModalsProps {
   onToggleTouch: () => void;
   onToggleMute: () => void;
   onChangeGraphicsMode: (mode: GraphicsModeId) => void;
+  onChangeHitFeedback: (next: HitFeedbackSettings) => void;
+  onPreviewHeadshotSound: (sound: HeadshotSoundId) => void;
   onChangeSfxVolume: (val: number) => void;
   onChangeMusicVolume: (val: number) => void;
   onOpenHudEditor: () => void;
@@ -42,6 +51,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
   detectedDevice,
   audioMix,
   graphicsMode,
+  hitFeedback,
   touchSensitivity,
   hudLayout,
   settingsOpen,
@@ -56,6 +66,8 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
   onToggleTouch,
   onToggleMute,
   onChangeGraphicsMode,
+  onChangeHitFeedback,
+  onPreviewHeadshotSound,
   onChangeSfxVolume,
   onChangeMusicVolume,
   onOpenHudEditor,
@@ -67,6 +79,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
   const sfxPct = Math.round(audioMix.sfxVolume * 100);
   const musicPct = Math.round(audioMix.musicVolume * 100);
   const activeGraphics = getGraphicsModePreset(graphicsMode);
+  const activeHeadshotPreset = getHeadshotSoundPreset(hitFeedback.headshotSound);
 
   // Start-Screen Settings Modal (DEADLY WORLD tactical styling)
   if (hud.phase === 'title' && settingsOpen) {
@@ -80,13 +93,13 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
           aria-modal="true"
           aria-label="Game settings"
           data-testid="settings-dialog"
-          className="w-full max-w-lg max-h-[92vh] overflow-y-auto tactical-panel border p-5 sm:p-6 text-stone-100 shadow-2xl"
+          className="w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden tactical-panel border p-4 sm:p-6 text-stone-100 shadow-2xl"
           style={{
             backgroundColor: 'rgba(15, 19, 26, 0.98)',
             borderColor: 'rgba(245, 158, 11, 0.45)',
           }}
         >
-          <div className="flex items-center justify-between gap-3 pb-4 mb-4 border-b border-white/10">
+          <div className="flex items-center justify-between gap-3 pb-3 mb-3 border-b border-white/10 shrink-0">
             <div>
               <h2 className="font-display text-xl sm:text-2xl font-bold uppercase tracking-wider text-white">
                 Settings
@@ -105,7 +118,10 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
             </button>
           </div>
 
-          <div className="space-y-4 mb-5">
+          <div
+            data-testid="settings-scroll-body"
+            className="flex-1 min-h-0 modal-scroll pr-1 space-y-4 pb-2"
+          >
             {/* Controls & Master Audio */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div
@@ -244,6 +260,248 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
               </label>
             </div>
 
+            {/* Hit Marker Colors & Critical Headshot Damage SFX */}
+            <div
+              data-testid="settings-hit-feedback-section"
+              className="p-3.5 border space-y-3"
+              style={{
+                backgroundColor: 'rgba(255, 255, 255, 0.03)',
+                borderColor: 'rgba(245, 158, 11, 0.28)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-display font-bold uppercase tracking-wider text-white">
+                    Hit Markers &amp; Headshot SFX
+                  </div>
+                  <div className="font-hud-mono text-[10px] text-stone-400">
+                    Customize body/crit marker colors &amp; critical headshot sound
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="btn-reset-hit-feedback"
+                  onClick={() => onChangeHitFeedback({ ...DEFAULT_HIT_FEEDBACK })}
+                  className="px-2 py-1 bg-stone-800 hover:bg-stone-700 border border-white/10 font-hud-mono text-[10px] uppercase text-stone-300 shrink-0"
+                >
+                  Reset
+                </button>
+              </div>
+
+              {/* Live Side-by-Side Crosshair Preview */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="bg-stone-950/90 border border-white/10 py-2.5 px-3 flex items-center justify-between">
+                  <div>
+                    <div className="font-hud-mono text-[9px] uppercase text-stone-400">Body Hit</div>
+                    <div
+                      data-testid="preview-body-color-hex"
+                      className="font-hud-mono text-[11px] font-bold uppercase"
+                      style={{ color: hitFeedback.bodyHitColor }}
+                    >
+                      {hitFeedback.bodyHitColor}
+                    </div>
+                  </div>
+                  <div className="relative w-10 h-10 flex items-center justify-center">
+                    <span className="w-1 h-1 rounded-full bg-white" />
+                    <svg
+                      viewBox="0 0 32 32"
+                      data-testid="preview-body-marker-svg"
+                      className="absolute w-7 h-7"
+                      style={{ color: hitFeedback.bodyHitColor }}
+                    >
+                      <path
+                        d="M6 6l6 6M26 6l-6 6M6 26l6-6M26 26l-6-6"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </div>
+                </div>
+
+                <div className="bg-stone-950/90 border border-white/10 py-2.5 px-3 flex items-center justify-between">
+                  <div>
+                    <div className="font-hud-mono text-[9px] uppercase text-stone-400">Critical Headshot</div>
+                    <div
+                      data-testid="preview-headshot-color-hex"
+                      className="font-hud-mono text-[11px] font-bold uppercase"
+                      style={{ color: hitFeedback.headshotColor }}
+                    >
+                      {hitFeedback.headshotColor}
+                    </div>
+                  </div>
+                  <div className="relative w-10 h-10 flex flex-col items-center justify-center">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{ backgroundColor: hitFeedback.headshotColor }}
+                    />
+                    <svg
+                      viewBox="0 0 32 32"
+                      data-testid="preview-headshot-marker-svg"
+                      className="absolute w-8 h-8"
+                      style={{ color: hitFeedback.headshotColor }}
+                    >
+                      <path
+                        d="M5 5l7 7M27 5l-7 7M5 27l7-7M27 27l-7-7"
+                        stroke="currentColor"
+                        strokeWidth="2.9"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </div>
+                </div>
+              </div>
+
+              {/* Body Hit Color Swatches + Custom Picker */}
+              <div>
+                <div className="font-hud-mono text-[10px] uppercase text-stone-300 mb-1.5">
+                  Body Hit Marker Color
+                </div>
+                <div className="flex items-center flex-wrap gap-1.5">
+                  {HIT_MARKER_COLORS.map((swatch) => {
+                    const selected = hitFeedback.bodyHitColor === swatch.hex;
+                    return (
+                      <button
+                        key={swatch.id}
+                        type="button"
+                        data-testid={`btn-body-color-${swatch.id}`}
+                        aria-label={`Body hit color ${swatch.label}`}
+                        aria-pressed={selected}
+                        onClick={() =>
+                          onChangeHitFeedback({ ...hitFeedback, bodyHitColor: swatch.hex })
+                        }
+                        className="w-7 h-7 border-2 transition-transform active:scale-95"
+                        style={{
+                          backgroundColor: swatch.hex,
+                          borderColor: selected ? '#ffffff' : 'rgba(255,255,255,0.2)',
+                          boxShadow: selected ? `0 0 0 2px #f59e0b` : 'none',
+                        }}
+                        title={swatch.label}
+                      />
+                    );
+                  })}
+                  <label
+                    className="h-7 px-2 border border-white/20 bg-stone-900 flex items-center gap-1.5 cursor-pointer font-hud-mono text-[10px] text-stone-200"
+                    title="Pick custom hex color"
+                  >
+                    <input
+                      type="color"
+                      aria-label="Custom body hit color"
+                      data-testid="input-body-color-custom"
+                      value={hitFeedback.bodyHitColor}
+                      onChange={(e) =>
+                        onChangeHitFeedback({ ...hitFeedback, bodyHitColor: e.target.value })
+                      }
+                      className="w-4 h-4 bg-transparent border-0 p-0 cursor-pointer"
+                    />
+                    <span>Custom</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Headshot Color Swatches + Custom Picker */}
+              <div>
+                <div className="font-hud-mono text-[10px] uppercase text-stone-300 mb-1.5">
+                  Critical Headshot Marker Color
+                </div>
+                <div className="flex items-center flex-wrap gap-1.5">
+                  {HIT_MARKER_COLORS.map((swatch) => {
+                    const selected = hitFeedback.headshotColor === swatch.hex;
+                    return (
+                      <button
+                        key={swatch.id}
+                        type="button"
+                        data-testid={`btn-headshot-color-${swatch.id}`}
+                        aria-label={`Headshot color ${swatch.label}`}
+                        aria-pressed={selected}
+                        onClick={() =>
+                          onChangeHitFeedback({ ...hitFeedback, headshotColor: swatch.hex })
+                        }
+                        className="w-7 h-7 border-2 transition-transform active:scale-95"
+                        style={{
+                          backgroundColor: swatch.hex,
+                          borderColor: selected ? '#ffffff' : 'rgba(255,255,255,0.2)',
+                          boxShadow: selected ? `0 0 0 2px #f59e0b` : 'none',
+                        }}
+                        title={swatch.label}
+                      />
+                    );
+                  })}
+                  <label
+                    className="h-7 px-2 border border-white/20 bg-stone-900 flex items-center gap-1.5 cursor-pointer font-hud-mono text-[10px] text-stone-200"
+                    title="Pick custom hex color"
+                  >
+                    <input
+                      type="color"
+                      aria-label="Custom headshot color"
+                      data-testid="input-headshot-color-custom"
+                      value={hitFeedback.headshotColor}
+                      onChange={(e) =>
+                        onChangeHitFeedback({ ...hitFeedback, headshotColor: e.target.value })
+                      }
+                      className="w-4 h-4 bg-transparent border-0 p-0 cursor-pointer"
+                    />
+                    <span>Custom</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Critical Headshot Sound Effect Selector + Live Test Button */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="font-hud-mono text-[10px] uppercase text-stone-300">
+                    Headshot Damage SFX ·{' '}
+                    <span data-testid="label-headshot-sfx" className="text-amber-400 font-bold">
+                      {activeHeadshotPreset.label}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="btn-test-headshot-sfx"
+                    onClick={() => onPreviewHeadshotSound(hitFeedback.headshotSound)}
+                    className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 font-display text-[10px] font-bold uppercase tracking-wider text-amber-300"
+                  >
+                    Test Sound
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  {HEADSHOT_SOUND_PRESETS.map((preset) => {
+                    const selected = hitFeedback.headshotSound === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`btn-headshot-sfx-${preset.id}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onChangeHitFeedback({ ...hitFeedback, headshotSound: preset.id });
+                          onPreviewHeadshotSound(preset.id);
+                        }}
+                        className="px-2 py-2 border text-left transition-colors"
+                        style={{
+                          backgroundColor: selected
+                            ? 'rgba(245, 158, 11, 0.92)'
+                            : 'rgba(15, 23, 42, 0.85)',
+                          borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
+                          color: selected ? '#0c0f14' : '#e2e8f0',
+                        }}
+                      >
+                        <div className="font-display text-[11px] font-bold uppercase leading-tight">
+                          {preset.label}
+                        </div>
+                        <div
+                          className="font-hud-mono text-[9px] truncate mt-0.5"
+                          style={{ color: selected ? '#292524' : '#94a3b8' }}
+                        >
+                          {preset.tagline}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
             {/* Camera Look Sensitivity (Touch & Mouse) */}
             <label className="block">
               <div className="flex items-center justify-between text-xs text-stone-300 mb-1.5">
@@ -336,7 +594,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-3 border-t border-white/10">
+          <div className="flex items-center justify-between pt-3 mt-3 border-t border-white/10 shrink-0">
             <span className="font-display text-[11px] font-bold uppercase tracking-[0.2em] text-amber-400">
               MADE BY OM BRAHMAN
             </span>
@@ -370,7 +628,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
           aria-modal="true"
           aria-label="Game over"
           data-testid="gameover-dialog"
-          className="w-full max-w-sm tactical-panel border p-6 text-stone-100 shadow-2xl"
+          className="w-full max-w-sm max-h-[92dvh] modal-scroll tactical-panel border p-5 sm:p-6 text-stone-100 shadow-2xl"
           style={{
             backgroundColor: 'rgba(20, 14, 17, 0.98)',
             borderColor: 'rgba(239, 68, 68, 0.5)',
@@ -434,20 +692,26 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Game paused"
-          className="w-full max-w-sm tactical-panel border p-5 sm:p-6 text-stone-100 shadow-2xl"
+          data-testid="pause-dialog"
+          className="w-full max-w-md max-h-[92dvh] flex flex-col overflow-hidden tactical-panel border p-3.5 sm:p-5 text-stone-100 shadow-2xl"
           style={{
             backgroundColor: 'rgba(15, 19, 26, 0.98)',
             borderColor: 'rgba(245, 158, 11, 0.35)',
           }}
         >
-          <div className="flex items-baseline justify-between mb-4">
-            <h2 className="font-display text-2xl font-bold uppercase tracking-wider text-white">
-              Paused
+          <div className="flex items-baseline justify-between pb-2.5 mb-2.5 border-b border-white/10 shrink-0">
+            <h2 className="font-display text-lg sm:text-xl font-bold uppercase tracking-wider text-white">
+              Paused · Settings
             </h2>
             <span className="font-hud-mono text-[10px] uppercase tracking-[0.2em] text-amber-400">
               DEADLY WORLD
             </span>
           </div>
+
+          <div
+            data-testid="pause-scroll-body"
+            className="flex-1 min-h-0 modal-scroll pr-1 space-y-3.5 pb-2"
+          >
 
           {hud.mode === 'multiplayer' ? (
             <div className="mb-4 p-2.5 border border-emerald-400/35 bg-stone-900/90">
@@ -508,7 +772,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
             </div>
           )}
 
-          <div className="space-y-3.5 mb-5">
+          <div className="space-y-3.5">
             <div className="flex items-center justify-between">
               <span className="text-sm text-stone-200 font-medium">Control Mode</span>
               <button
@@ -630,42 +894,139 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
                 className="w-full tactical-slider"
               />
             </label>
+
+            {/* In-Match Hit Marker Colors & Headshot Sound Quick Strip */}
+            <div
+              data-testid="pause-hit-feedback-section"
+              className="p-2.5 border border-white/10 bg-stone-900/75 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-hud-mono text-[10px] uppercase text-stone-300">
+                  Hit Colors &amp; Headshot SFX
+                </span>
+                <button
+                  type="button"
+                  data-testid="pause-btn-test-headshot-sfx"
+                  onClick={() => onPreviewHeadshotSound(hitFeedback.headshotSound)}
+                  className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 font-hud-mono text-[9px] uppercase text-amber-300"
+                >
+                  Test
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-hud-mono text-[9px] uppercase text-stone-400">Body</span>
+                <div className="flex items-center gap-1">
+                  {HIT_MARKER_COLORS.map((swatch) => (
+                    <button
+                      key={`pause-body-${swatch.id}`}
+                      type="button"
+                      aria-label={`Pause body hit color ${swatch.label}`}
+                      onClick={() =>
+                        onChangeHitFeedback({ ...hitFeedback, bodyHitColor: swatch.hex })
+                      }
+                      className="w-5 h-5 border"
+                      style={{
+                        backgroundColor: swatch.hex,
+                        borderColor:
+                          hitFeedback.bodyHitColor === swatch.hex
+                            ? '#ffffff'
+                            : 'rgba(255,255,255,0.2)',
+                        boxShadow:
+                          hitFeedback.bodyHitColor === swatch.hex ? '0 0 0 1.5px #f59e0b' : 'none',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-hud-mono text-[9px] uppercase text-stone-400">Crit</span>
+                <div className="flex items-center gap-1">
+                  {HIT_MARKER_COLORS.map((swatch) => (
+                    <button
+                      key={`pause-crit-${swatch.id}`}
+                      type="button"
+                      aria-label={`Pause headshot color ${swatch.label}`}
+                      onClick={() =>
+                        onChangeHitFeedback({ ...hitFeedback, headshotColor: swatch.hex })
+                      }
+                      className="w-5 h-5 border"
+                      style={{
+                        backgroundColor: swatch.hex,
+                        borderColor:
+                          hitFeedback.headshotColor === swatch.hex
+                            ? '#ffffff'
+                            : 'rgba(255,255,255,0.2)',
+                        boxShadow:
+                          hitFeedback.headshotColor === swatch.hex ? '0 0 0 1.5px #f59e0b' : 'none',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {HEADSHOT_SOUND_PRESETS.map((preset) => {
+                  const selected = hitFeedback.headshotSound === preset.id;
+                  return (
+                    <button
+                      key={`pause-sfx-${preset.id}`}
+                      type="button"
+                      data-testid={`pause-headshot-sfx-${preset.id}`}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        onChangeHitFeedback({ ...hitFeedback, headshotSound: preset.id });
+                        onPreviewHeadshotSound(preset.id);
+                      }}
+                      className="py-1 px-1 text-[9px] font-display font-bold uppercase border truncate"
+                      style={{
+                        backgroundColor: selected
+                          ? 'rgba(245, 158, 11, 0.92)'
+                          : 'rgba(15, 23, 42, 0.85)',
+                        borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
+                        color: selected ? '#0c0f14' : '#e2e8f0',
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-3 gap-2 pt-2.5 mt-2.5 border-t border-white/10 shrink-0">
             <button
               type="button"
+              data-testid="btn-pause-resume"
               onClick={onResume}
-              className="tactical-btn w-full min-h-[46px] bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-bold tracking-wider uppercase text-sm transition-colors"
+              className="tactical-btn min-h-[40px] bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-bold tracking-wider uppercase text-xs transition-colors"
             >
               Resume
             </button>
-            <div className="grid grid-cols-2 gap-2">
-              {hud.mode === 'multiplayer' ? (
-                <button
-                  type="button"
-                  onClick={onLeaveMultiplayer}
-                  className="tactical-btn min-h-[44px] bg-red-900/80 hover:bg-red-800/90 text-red-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
-                >
-                  Leave Room
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onResetSession}
-                  className="tactical-btn min-h-[44px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
-                >
-                  Restart
-                </button>
-              )}
+            {hud.mode === 'multiplayer' ? (
               <button
                 type="button"
-                onClick={hud.mode === 'multiplayer' ? onLeaveMultiplayer : onReturnTitle}
-                className="tactical-btn min-h-[44px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
+                onClick={onLeaveMultiplayer}
+                className="tactical-btn min-h-[40px] bg-red-900/80 hover:bg-red-800/90 text-red-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
               >
-                Title Screen
+                Leave Room
               </button>
-            </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onResetSession}
+                className="tactical-btn min-h-[40px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
+              >
+                Restart
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={hud.mode === 'multiplayer' ? onLeaveMultiplayer : onReturnTitle}
+              className="tactical-btn min-h-[40px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
+            >
+              Lobby
+            </button>
           </div>
         </div>
       </div>

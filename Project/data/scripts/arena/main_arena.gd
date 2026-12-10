@@ -5,7 +5,7 @@ extends Node3D
 # spawns Player FPS Controller, runs Zombie Survival / 6-Step Tutorial / Online TDM Sync,
 # and wires BGMI HUD + Android Multi-Touch Controls!
 
-const TDM_MAP_SCENE := preload("res://data/models/maps/tdm_map/tdm_map.gltf")
+const TDM_MAP_SCENE := preload("res://data/models/maps/tdm_map/tdm_map.glb")
 const BARREL_SCENE := preload("res://data/scenes/barrel.tscn")
 const CHARACTER_SCENE := preload("res://data/scenes/character.tscn")
 const ZOMBIE_MANAGER_SCRIPT := preload("res://data/scripts/zombie/zombie_manager.gd")
@@ -99,11 +99,23 @@ func _on_graphics_changed(_mode_id: String) -> void:
 	GameState.apply_graphics_mode(get_viewport(), world_env.environment, sun_light)
 
 func _build_tdm_warehouse_map() -> void:
-	# 1. Visual TDM Warehouse glTF geometry
+	# 1. Visual TDM Warehouse GLB geometry (standard glTF 2.0 binary with scene=0 & embedded textures)
 	if TDM_MAP_SCENE != null:
 		var map_inst: Node = TDM_MAP_SCENE.instantiate()
 		if map_inst is Node3D:
 			map_container.add_child(map_inst)
+
+	# Concrete safety base deck slightly below y=0 so arena floor is always solid
+	var floor_mesh: MeshInstance3D = MeshInstance3D.new()
+	var fm: PlaneMesh = PlaneMesh.new()
+	fm.size = Vector2(68.0, 84.0)
+	floor_mesh.mesh = fm
+	floor_mesh.position = Vector3(0.0, -0.04, 0.0)
+	var fmat: StandardMaterial3D = StandardMaterial3D.new()
+	fmat.albedo_color = Color(0.42, 0.43, 0.41, 1.0)
+	fmat.roughness = 0.92
+	floor_mesh.material_override = fmat
+	map_container.add_child(floor_mesh)
 
 	# 2. Exact Floor + 4 Perimeter Walls + 41 Tactical Cover AABB Colliders
 	var col_body: StaticBody3D = StaticBody3D.new()

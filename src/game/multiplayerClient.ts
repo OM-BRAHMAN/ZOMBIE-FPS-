@@ -1,11 +1,21 @@
-import { sanitizePlayerName, sanitizeRoomCode, type WeaponId } from './fpsRules';
+import {
+  sanitizePlayerName,
+  sanitizeRoomCode,
+  type DuelPhase,
+  type LobbyCharacterId,
+  type OutfitId,
+  type WeaponId,
+} from './fpsRules';
 
 export type TeamId = 'red' | 'blue';
+export type RoomType = 'tdm' | 'duel_1v1';
 
 export interface RemotePlayerState {
   id: string;
   name: string;
   team: TeamId;
+  characterId: LobbyCharacterId;
+  outfitId: OutfitId;
   x: number;
   y: number;
   z: number;
@@ -18,6 +28,22 @@ export interface RemotePlayerState {
   alive: boolean;
   kills: number;
   deaths: number;
+}
+
+export interface ServerDuelState {
+  phase: DuelPhase;
+  round: number;
+  totalRounds: number;
+  winTarget: number;
+  cageSecondsLeft: number;
+  cageOpen: boolean;
+  redScore: number;
+  blueScore: number;
+  redName: string;
+  blueName: string;
+  roundHistory: TeamId[];
+  matchWinnerTeam: TeamId | null;
+  matchWinnerName: string | null;
 }
 
 export interface KillFeedEntry {
@@ -33,11 +59,33 @@ export interface KillFeedEntry {
   exitStartedAt?: number;
 }
 
+export interface RoomChatEntry {
+  id: string;
+  name: string;
+  team: TeamId;
+  text: string;
+  timestamp: number;
+}
+
+export interface ServerTdmVictoryState {
+  active: boolean;
+  winnerTeam: TeamId | null;
+  redScore: number;
+  blueScore: number;
+  targetScore: number;
+  mvpName: string | null;
+  mvpKills: number;
+  mvpTeam: TeamId | null;
+}
+
 export interface RoomInitEvent {
   roomCode: string;
+  roomType: RoomType;
   selfId: string;
   redScore: number;
   blueScore: number;
+  duel: ServerDuelState | null;
+  tdmVictory?: ServerTdmVictoryState | null;
   players: RemotePlayerState[];
 }
 
@@ -59,6 +107,18 @@ export interface RemoteGrenadeEvent {
   vy: number;
   vz: number;
   fuseRemaining?: number;
+}
+
+export interface DuelRoundEndEvent {
+  round: number;
+  winnerId: string;
+  winnerName: string;
+  winnerTeam: TeamId;
+  loserName: string;
+  weapon: string;
+  headshot: boolean;
+  isMatchOver: boolean;
+  duel: ServerDuelState;
 }
 
 export interface MultiplayerCallbacks {
@@ -101,13 +161,24 @@ export interface MultiplayerCallbacks {
     victimDeaths: number;
   }) => void;
   onPlayerRespawned: (player: RemotePlayerState) => void;
+  onDuelRoundStart: (duel: ServerDuelState, players: RemotePlayerState[]) => void;
+  onDuelState: (duel: ServerDuelState) => void;
+  onDuelCageOpen: (duel: ServerDuelState) => void;
+  onDuelRoundEnd: (ev: DuelRoundEndEvent) => void;
+  onTdmMatchEnd: (tdmVictory: ServerTdmVictoryState) => void;
+  onTdmReset: (players: RemotePlayerState[], targetScore: number) => void;
+  onChat: (ev: RoomChatEntry) => void;
 }
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private callbacks: MultiplayerCallbacks;
   private roomCode = 'GLOBAL-TDM';
+  private roomType: RoomType = 'tdm';
   private playerName = 'Operative';
+  private characterId: LobbyCharacterId = 'soldier_glb';
+  private outfitId: OutfitId = 'urban_ops';
+  private weaponId: WeaponId = 'mk_23';
   private shouldReconnect = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
@@ -117,10 +188,24 @@ export class MultiplayerClient {
     this.callbacks = callbacks;
   }
 
-  public connect(roomCode: string, playerName: string): void {
+  public connect(
+    roomCode: string,
+    playerName: string,
+    options?: {
+      roomType?: RoomType;
+      characterId?: LobbyCharacterId;
+      outfitId?: OutfitId;
+      weaponId?: WeaponId;
+    },
+  ): void {
     this.disconnect();
     this.roomCode = sanitizeRoomCode(roomCode);
+    this.roomType =
+      options?.roomType ?? (this.roomCode.startsWith('DUEL-') ? 'duel_1v1' : 'tdm');
     this.playerName = sanitizePlayerName(playerName);
+    this.characterId = options?.characterId ?? 'soldier_glb';
+    this.outfitId = options?.outfitId ?? 'urban_ops';
+    this.weaponId = options?.weaponId ?? 'mk_23';
     this.shouldReconnect = true;
     this.reconnectAttempt = 0;
     this.openSocket();
@@ -144,7 +229,11 @@ export class MultiplayerClient {
         this.send({
           type: 'room:join',
           roomCode: this.roomCode,
+          roomType: this.roomType,
           name: this.playerName,
+          characterId: this.characterId,
+          outfitId: this.outfitId,
+          weaponId: this.weaponId,
         });
       };
 
@@ -253,6 +342,41 @@ export class MultiplayerClient {
       case 'player:respawned':
         this.callbacks.onPlayerRespawned(msg.player as RemotePlayerState);
         break;
+      case 'duel:round_start':
+        if (msg.duel) {
+          this.callbacks.onDuelRoundStart(
+            msg.duel as ServerDuelState,
+            (msg.players as RemotePlayerState[]) ?? [],
+          );
+        }
+        break;
+      case 'duel:state':
+        if (msg.duel) {
+          this.callbacks.onDuelState(msg.duel as ServerDuelState);
+        }
+        break;
+      case 'duel:cage_open':
+        if (msg.duel) {
+          this.callbacks.onDuelCageOpen(msg.duel as ServerDuelState);
+        }
+        break;
+      case 'duel:round_end':
+        this.callbacks.onDuelRoundEnd(msg as unknown as DuelRoundEndEvent);
+        break;
+      case 'tdm:match_end':
+        if (msg.tdmVictory) {
+          this.callbacks.onTdmMatchEnd(msg.tdmVictory as ServerTdmVictoryState);
+        }
+        break;
+      case 'tdm:reset':
+        this.callbacks.onTdmReset(
+          (msg.players as RemotePlayerState[]) ?? [],
+          Number(msg.targetScore) || 20,
+        );
+        break;
+      case 'player:chat':
+        this.callbacks.onChat(msg as unknown as RoomChatEntry);
+        break;
       default:
         break;
     }
@@ -274,7 +398,6 @@ export class MultiplayerClient {
     weaponId: WeaponId;
   }): void {
     const now = performance.now();
-    // 20 Hz state sync keeps mobile data light & smooth across Delhi-Mumbai latency
     if (now - this.lastStateSentAt < 48) return;
     this.lastStateSentAt = now;
     this.send({ type: 'player:state', ...state });
@@ -307,6 +430,18 @@ export class MultiplayerClient {
 
   public sendMedkitHeal(): void {
     this.send({ type: 'player:heal' });
+  }
+
+  public sendDuelRematch(): void {
+    this.send({ type: 'duel:rematch' });
+  }
+
+  public sendTdmRematch(): void {
+    this.send({ type: 'tdm:rematch' });
+  }
+
+  public sendChat(text: string): void {
+    this.send({ type: 'player:chat', text });
   }
 
   public disconnect(): void {

@@ -4,6 +4,7 @@ import {
   claimLookPointer,
   computeJoystickInput,
   createMultiTouchState,
+  DEFAULT_HUD_CONTROL_CONFIG,
   moveFirePointer,
   pressFirePointer,
   pressJumpPointer,
@@ -13,8 +14,9 @@ import {
   releaseLookPointer,
   resetMultiTouchState,
   shouldAcceptInstantTap,
+  type HudControlConfig,
+  type HudControlId,
   type HudLayoutSettings,
-  type HudOffset,
 } from '../game/fpsRules';
 import type { TouchInputBridge } from '../game/fpsEngine';
 
@@ -27,8 +29,10 @@ interface MobileControlsOverlayProps {
   isReloading: boolean;
   hudLayout: HudLayoutSettings;
   editingHud: boolean;
+  selectedControl: HudControlId | null;
+  onSelectControl: (id: HudControlId) => void;
+  onUpdateControl: (id: HudControlId, patch: Partial<HudControlConfig>) => void;
   onSyncHud: () => void;
-  onDragOffset: (slot: 'joystick' | 'actions', next: HudOffset) => void;
 }
 
 const JOY_RADIUS = 48;
@@ -47,12 +51,10 @@ const BulletFireIcon: React.FC<{ className?: string; accented?: boolean }> = ({
     aria-hidden="true"
   >
     <g transform="rotate(-45 18 18)">
-      {/* Brass/gold bullet tip */}
       <path
         d="M15 4.5 C15 2.5, 21 2.5, 21 4.5 L21.5 11.5 L14.5 11.5 Z"
         fill={accented ? '#facc15' : '#e2e8f0'}
       />
-      {/* Cartridge neck & casing */}
       <rect
         x="14"
         y="12.5"
@@ -61,7 +63,6 @@ const BulletFireIcon: React.FC<{ className?: string; accented?: boolean }> = ({
         rx="0.8"
         fill={accented ? '#ffffff' : 'rgba(255,255,255,0.92)'}
       />
-      {/* Extractor groove + rim */}
       <rect x="13.2" y="29" width="9.6" height="2.6" rx="0.8" fill={accented ? '#facc15' : '#cbd5e1'} />
     </g>
   </svg>
@@ -76,15 +77,17 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
   isReloading,
   hudLayout,
   editingHud,
+  selectedControl,
+  onSelectControl,
+  onUpdateControl,
   onSyncHud,
-  onDragOffset,
 }) => {
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
   const mtRef = useRef(createMultiTouchState());
   const joyCenter = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastLookPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const dragClusterRef = useRef<{
-    slot: 'joystick' | 'actions';
+  const dragControlRef = useRef<{
+    id: HudControlId;
     pointerId: number;
     startX: number;
     startY: number;
@@ -118,6 +121,9 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
 
   if (!visible) return null;
 
+  const getControlCfg = (id: HudControlId): HudControlConfig =>
+    hudLayout.controls?.[id] ?? DEFAULT_HUD_CONTROL_CONFIG;
+
   const safeCapture = (el: HTMLElement, pointerId: number) => {
     try {
       el.setPointerCapture(pointerId);
@@ -126,49 +132,110 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
     }
   };
 
-  const startClusterDrag = (
-    slot: 'joystick' | 'actions',
-    e: React.PointerEvent<HTMLDivElement>,
-  ) => {
+  // Individual single-button drag & selection handlers during HUD Edit Mode
+  const startSingleDrag = (id: HudControlId, e: React.PointerEvent<HTMLDivElement>) => {
     if (!editingHud) return;
     e.stopPropagation();
     e.preventDefault();
+    onSelectControl(id);
     safeCapture(e.currentTarget, e.pointerId);
-    const origin = hudLayout.offsets[slot];
-    dragClusterRef.current = {
-      slot,
+    const cfg = getControlCfg(id);
+    dragControlRef.current = {
+      id,
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      originX: origin.x,
-      originY: origin.y,
+      originX: cfg.x,
+      originY: cfg.y,
     };
   };
 
-  const moveClusterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    const d = dragClusterRef.current;
+  const moveSingleDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragControlRef.current;
     if (!d || d.pointerId !== e.pointerId) return;
     e.stopPropagation();
-    onDragOffset(d.slot, {
-      x: Math.round(d.originX + (e.clientX - d.startX)),
-      y: Math.round(d.originY + (e.clientY - d.startY)),
+    const invScale = 1 / Math.max(0.5, hudLayout.controlScale);
+    onUpdateControl(d.id, {
+      x: Math.round(d.originX + (e.clientX - d.startX) * invScale),
+      y: Math.round(d.originY + (e.clientY - d.startY) * invScale),
     });
   };
 
-  const endClusterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragClusterRef.current?.pointerId === e.pointerId) {
-      dragClusterRef.current = null;
+  const endSingleDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragControlRef.current?.pointerId === e.pointerId) {
+      dragControlRef.current = null;
     }
   };
+
+  const renderEditableSlot = (
+    id: HudControlId,
+    shortLabel: string,
+    children: React.ReactNode,
+  ) => {
+    const cfg = getControlCfg(id);
+    const isSelected = editingHud && selectedControl === id;
+    return (
+      <div
+        data-testid={`hud-ctrl-${id}`}
+        data-hud-selected={isSelected ? 'true' : 'false'}
+        onPointerDown={(e) => startSingleDrag(id, e)}
+        onPointerMove={moveSingleDrag}
+        onPointerUp={endSingleDrag}
+        onPointerCancel={endSingleDrag}
+        className={`relative inline-flex items-center justify-center ${
+          editingHud
+            ? 'pointer-events-auto cursor-grab active:cursor-grabbing rounded-full'
+            : 'pointer-events-none'
+        }`}
+        style={{
+          transform: `translate3d(${cfg.x}px, ${cfg.y}px, 0) scale(${cfg.scale})`,
+          opacity: cfg.opacity,
+          zIndex: isSelected ? 40 : editingHud ? 30 : undefined,
+        }}
+      >
+        {children}
+        {editingHud && (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-1.5 rounded-full transition-colors"
+              style={{
+                border: isSelected
+                  ? '2.5px solid #22d3ee'
+                  : '1.5px dashed rgba(250, 204, 21, 0.85)',
+                boxShadow: isSelected
+                  ? '0 0 18px rgba(34, 211, 238, 0.72), inset 0 0 10px rgba(34, 211, 238, 0.25)'
+                  : 'none',
+                backgroundColor: isSelected ? 'rgba(34, 211, 238, 0.12)' : 'rgba(0, 0, 0, 0.18)',
+              }}
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-4 left-1/2 -translate-x-1/2 px-1.5 py-0.5 font-hud-mono text-[8px] font-extrabold uppercase tracking-wider whitespace-nowrap border shadow"
+              style={{
+                backgroundColor: isSelected ? '#06b6d4' : 'rgba(12, 16, 22, 0.9)',
+                borderColor: isSelected ? '#cffafe' : 'rgba(250, 204, 21, 0.7)',
+                color: isSelected ? '#041217' : '#fde047',
+              }}
+            >
+              {shortLabel}
+            </span>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const joyCombinedScale = hudLayout.controlScale * getControlCfg('joystick').scale;
 
   const updateJoystickFromClient = (clientX: number, clientY: number) => {
     const dx = clientX - joyCenter.current.x;
     const dy = clientY - joyCenter.current.y;
-    const out = computeJoystickInput(dx, dy, JOY_RADIUS * hudLayout.controlScale, 0.14, 0.85);
+    const out = computeJoystickInput(dx, dy, JOY_RADIUS * joyCombinedScale, 0.14, 0.85);
     touchBridge.moveX = out.x;
     touchBridge.moveY = out.y;
     touchBridge.autoSprint = out.autoSprint;
-    setKnobOffset({ x: out.knobX / hudLayout.controlScale, y: out.knobY / hudLayout.controlScale });
+    setKnobOffset({ x: out.knobX / joyCombinedScale, y: out.knobY / joyCombinedScale });
     setAutoSprintLit(out.autoSprint);
   };
 
@@ -209,7 +276,6 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
     setAutoSprintLit(false);
   };
 
-  // Right-side touch drag look pad
   const handleLookPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (editingHud) return;
     e.preventDefault();
@@ -250,7 +316,6 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
     if (!delta) return;
     e.stopPropagation();
     e.preventDefault();
-    // Allow smooth aim tracking while holding and dragging on Fire button
     touchBridge.lookDeltaX += delta.dx;
     touchBridge.lookDeltaY += delta.dy;
   };
@@ -281,8 +346,6 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
     setJumpPressed(stillHeld);
   };
 
-  // Instant multi-touch toggle/tap handler: fires immediately on pointerdown even when
-  // 2+ other fingers are actively holding Joystick + Fire, with click fallback for a11y.
   const runInstantAction = (
     actionKey: string,
     fn: () => void,
@@ -344,7 +407,9 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-20 pointer-events-none select-none touch-none"
+      className={`fixed inset-0 pointer-events-none select-none touch-none ${
+        editingHud ? 'z-40' : 'z-20'
+      }`}
       data-testid="mobile-controls-overlay"
       style={{ opacity: hudLayout.opacity }}
     >
@@ -362,311 +427,322 @@ export const MobileControlsOverlay: React.FC<MobileControlsOverlayProps> = ({
         />
       )}
 
-      {/* LEFT THUMB ZONE: BGMI Left Fire Button + Circular Analog Joystick + Sprint Lock */}
+      {/* LEFT THUMB ZONE: Independently Editable Left Fire + Joystick + Sprint Lock */}
       <div
-        onPointerDown={(e) => startClusterDrag('joystick', e)}
-        onPointerMove={moveClusterDrag}
-        onPointerUp={endClusterDrag}
-        onPointerCancel={endClusterDrag}
-        className={`fixed left-3.5 bottom-3 lg:left-7 lg:bottom-5 flex flex-col items-start gap-2.5 ${
-          editingHud
-            ? 'pointer-events-auto cursor-grab active:cursor-grabbing rounded-2xl border-2 border-dashed border-amber-400/90 p-2 bg-black/45'
-            : 'pointer-events-none'
-        }`}
+        className="fixed left-3.5 bottom-3 lg:left-7 lg:bottom-5 flex flex-col items-start gap-2.5 pointer-events-none"
         style={{
           transform: `translate3d(${hudLayout.offsets.joystick.x}px, ${hudLayout.offsets.joystick.y}px, 0) scale(${hudLayout.controlScale})`,
           transformOrigin: 'bottom left',
         }}
       >
-        {/* BGMI Iconic Left-Side Circular Fire Button (3-finger claw friendly!) */}
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label="Left fire button"
-          data-testid="btn-fire-left"
-          onPointerDown={handleFireDown}
-          onPointerMove={handleFireMove}
-          onPointerUp={handleFireUp}
-          onPointerCancel={handleFireUp}
-          onLostPointerCapture={handleFireUp}
-          className="pointer-events-auto touch-none w-[54px] h-[54px] lg:w-[60px] lg:h-[60px] rounded-full flex items-center justify-center transition-transform duration-75"
-          style={{
-            transform: firePressed ? 'scale(0.92)' : 'scale(1)',
-            backgroundColor: firePressed ? 'rgba(250, 204, 21, 0.32)' : 'rgba(14, 18, 24, 0.36)',
-            border: firePressed
-              ? '2px solid rgba(250, 204, 21, 0.95)'
-              : '1.5px solid rgba(255, 255, 255, 0.56)',
-            boxShadow: 'inset 0 0 0 2px rgba(255, 255, 255, 0.1)',
-          }}
-        >
-          <BulletFireIcon className="w-7 h-7 lg:w-8 lg:h-8" accented={firePressed} />
-        </button>
-
-        {/* Circular Analog Joystick + Sprint Lock circle */}
-        <div className="flex items-end gap-2 pointer-events-none">
-          <div
-            ref={joyBaseRef}
-            role="application"
-            aria-label="Movement joystick"
-            data-testid="virtual-joystick"
-            onPointerDown={handleJoyPointerDown}
-            onPointerMove={handleJoyPointerMove}
-            onPointerUp={handleJoyPointerUp}
-            onPointerCancel={handleJoyPointerUp}
-            onLostPointerCapture={handleJoyPointerUp}
-            className="relative w-[112px] h-[112px] lg:w-[126px] lg:h-[126px] rounded-full pointer-events-auto touch-none flex items-center justify-center transition-colors"
-            style={{
-              backgroundColor: joyActive ? 'rgba(14, 18, 24, 0.44)' : 'rgba(14, 18, 24, 0.28)',
-              border: autoSprintLit
-                ? '1.5px solid rgba(250, 204, 21, 0.9)'
-                : joyActive
-                  ? '1.5px solid rgba(255, 255, 255, 0.52)'
-                  : '1.5px solid rgba(255, 255, 255, 0.28)',
-            }}
-          >
-            {editingHud && (
-              <span className="absolute top-1.5 text-[9px] font-hud-mono font-bold uppercase text-amber-300 pointer-events-none">
-                DRAG
-              </span>
-            )}
-
-            {/* Minimal BGMI radial joystick guide markings */}
-            <svg
-              viewBox="0 0 100 100"
-              className="absolute inset-0 w-full h-full pointer-events-none"
-              aria-hidden="true"
-            >
-              <circle
-                cx="50"
-                cy="50"
-                r="26"
-                fill="none"
-                stroke="rgba(255,255,255,0.16)"
-                strokeWidth="1"
-              />
-              <polygon points="50,11 47,17 53,17" fill={autoSprintLit ? '#facc15' : 'rgba(255,255,255,0.45)'} />
-              <polygon points="50,89 47,83 53,83" fill="rgba(255,255,255,0.35)" />
-              <polygon points="11,50 17,47 17,53" fill="rgba(255,255,255,0.35)" />
-              <polygon points="89,50 83,47 83,53" fill="rgba(255,255,255,0.35)" />
-            </svg>
-
-            <div
-              data-testid="joystick-knob"
-              className="w-11 h-11 rounded-full pointer-events-none"
-              style={{
-                transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
-                backgroundColor: autoSprintLit
-                  ? 'rgba(250, 204, 21, 0.85)'
-                  : 'rgba(255, 255, 255, 0.32)',
-                border: autoSprintLit
-                  ? '2px solid #fef08a'
-                  : '1.5px solid rgba(255, 255, 255, 0.72)',
-              }}
-            />
-          </div>
-
-          {/* Compact Circular Sprint Lock Button */}
+        {renderEditableSlot(
+          'fire_left',
+          'L-FIRE',
           <button
             type="button"
             tabIndex={-1}
-            aria-label="Toggle sprint"
-            aria-pressed={isSprinting}
-            data-testid="btn-sprint"
-            onPointerDown={(e) => toggleSprint(e, true)}
-            onClick={(e) => toggleSprint(e, false)}
-            className="pointer-events-auto touch-none w-[44px] h-[44px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95"
-            style={{
-              backgroundColor: isSprinting ? 'rgba(250, 204, 21, 0.85)' : 'rgba(14, 18, 24, 0.4)',
-              border: isSprinting
-                ? '1.5px solid #fef08a'
-                : '1.5px solid rgba(255, 255, 255, 0.42)',
-              color: isSprinting ? '#0c0f14' : '#ffffff',
-            }}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className="w-5 h-5"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              aria-hidden="true"
-            >
-              <path d="M13 5l7 7-7 7M5 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      {/* RIGHT THUMB ZONE: Iconic BGMI Translucent Circular Action Arc */}
-      <div
-        onPointerDown={(e) => startClusterDrag('actions', e)}
-        onPointerMove={moveClusterDrag}
-        onPointerUp={endClusterDrag}
-        onPointerCancel={endClusterDrag}
-        className={`fixed right-3.5 bottom-3 lg:right-6 lg:bottom-5 flex flex-col items-end gap-2 ${
-          editingHud
-            ? 'pointer-events-auto cursor-grab active:cursor-grabbing rounded-2xl border-2 border-dashed border-amber-400/90 p-2 bg-black/45'
-            : 'pointer-events-none'
-        }`}
-        style={{
-          transform: `translate3d(${hudLayout.offsets.actions.x}px, ${hudLayout.offsets.actions.y}px, 0) scale(${hudLayout.controlScale})`,
-          transformOrigin: 'bottom right',
-        }}
-      >
-        {editingHud && (
-          <span className="text-[10px] font-hud-mono uppercase text-amber-300">
-            Drag Action Pad
-          </span>
-        )}
-
-        {/* Top-Right Scope / ADS Circle (directly below minimap like BGMI) */}
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label="Toggle aim down sights"
-          aria-pressed={isAds}
-          data-testid="btn-ads"
-          onPointerDown={(e) => toggleAds(e, true)}
-          onClick={(e) => toggleAds(e, false)}
-          className="pointer-events-auto touch-none w-[48px] h-[48px] lg:w-[54px] lg:h-[54px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95"
-          style={{
-            backgroundColor: isAds ? 'rgba(250, 204, 21, 0.88)' : 'rgba(14, 18, 24, 0.42)',
-            border: isAds
-              ? '1.5px solid #fef08a'
-              : '1.5px solid rgba(255, 255, 255, 0.48)',
-            color: isAds ? '#0c0f14' : '#ffffff',
-          }}
-        >
-          <svg
-            viewBox="0 0 28 28"
-            className="w-6 h-6 lg:w-7 lg:h-7"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            aria-hidden="true"
-          >
-            <circle cx="14" cy="14" r="8.5" />
-            <circle cx="14" cy="14" r="2.2" fill="currentColor" />
-            <path d="M14 2.5v4.5M14 21v4.5M2.5 14H7M21 14h4.5" strokeLinecap="round" />
-          </svg>
-        </button>
-
-        {/* Mid Row: Large BGMI Right Bullet Fire Button + Jump Runner Circle */}
-        <div className="flex items-center gap-2.5 lg:gap-3 pointer-events-none">
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Fire weapon"
-            data-testid="btn-fire"
+            aria-label="Left fire button"
+            data-testid="btn-fire-left"
             onPointerDown={handleFireDown}
             onPointerMove={handleFireMove}
             onPointerUp={handleFireUp}
             onPointerCancel={handleFireUp}
             onLostPointerCapture={handleFireUp}
-            className="pointer-events-auto touch-none w-[68px] h-[68px] lg:w-[76px] lg:h-[76px] rounded-full flex items-center justify-center shadow-xl transition-transform duration-75"
+            className={`${
+              editingHud ? 'pointer-events-none' : 'pointer-events-auto'
+            } touch-none w-[54px] h-[54px] lg:w-[60px] lg:h-[60px] rounded-full flex items-center justify-center transition-transform duration-75`}
             style={{
               transform: firePressed ? 'scale(0.92)' : 'scale(1)',
-              backgroundColor: firePressed
-                ? 'rgba(250, 204, 21, 0.36)'
-                : 'rgba(14, 18, 24, 0.48)',
+              backgroundColor: firePressed ? 'rgba(250, 204, 21, 0.32)' : 'rgba(14, 18, 24, 0.36)',
               border: firePressed
-                ? '2px solid #facc15'
-                : '2px solid rgba(255, 255, 255, 0.72)',
-              boxShadow:
-                'inset 0 0 0 3px rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.42)',
+                ? '2px solid rgba(250, 204, 21, 0.95)'
+                : '1.5px solid rgba(255, 255, 255, 0.56)',
+              boxShadow: 'inset 0 0 0 2px rgba(255, 255, 255, 0.1)',
             }}
           >
-            <BulletFireIcon className="w-9 h-9 lg:w-10 lg:h-10" accented />
-          </button>
+            <BulletFireIcon className="w-7 h-7 lg:w-8 lg:h-8" accented={firePressed} />
+          </button>,
+        )}
 
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Jump"
-            data-testid="btn-jump"
-            onPointerDown={handleJumpDown}
-            onPointerUp={handleJumpUp}
-            onPointerCancel={handleJumpUp}
-            onLostPointerCapture={handleJumpUp}
-            className="pointer-events-auto touch-none w-[48px] h-[48px] lg:w-[54px] lg:h-[54px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95"
-            style={{
-              backgroundColor: jumpPressed
-                ? 'rgba(255, 255, 255, 0.88)'
-                : 'rgba(14, 18, 24, 0.42)',
-              border: '1.5px solid rgba(255, 255, 255, 0.48)',
-              color: jumpPressed ? '#0c0f14' : '#ffffff',
-            }}
-          >
-            {/* BGMI leaping jump figure with upward vault arc */}
-            <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor" aria-hidden="true">
-              <path d="M5 6.5L8 3.5l3 3H9v2H7v-2H5z" opacity="0.85" />
-              <circle cx="15" cy="6" r="2" />
-              <path d="M13.2 9l-3.4 2.5-2.6-.5-.4 1.8 3.7.7 1.8-1.2 1.2 1.7-3 4.3 1.6 1.1 3.7-5.3-1-2.2 2.2-1.1 2.2 1.6 1-1.5-3.1-2.3-2.5 1-1.4-1.6z" />
-            </svg>
-          </button>
+        <div className="flex items-end gap-2 pointer-events-none">
+          {renderEditableSlot(
+            'joystick',
+            'JOY',
+            <div
+              ref={joyBaseRef}
+              role="application"
+              aria-label="Movement joystick"
+              data-testid="virtual-joystick"
+              onPointerDown={handleJoyPointerDown}
+              onPointerMove={handleJoyPointerMove}
+              onPointerUp={handleJoyPointerUp}
+              onPointerCancel={handleJoyPointerUp}
+              onLostPointerCapture={handleJoyPointerUp}
+              className={`relative w-[112px] h-[112px] lg:w-[126px] lg:h-[126px] rounded-full ${
+                editingHud ? 'pointer-events-none' : 'pointer-events-auto'
+              } touch-none flex items-center justify-center transition-colors`}
+              style={{
+                backgroundColor: joyActive ? 'rgba(14, 18, 24, 0.44)' : 'rgba(14, 18, 24, 0.28)',
+                border: autoSprintLit
+                  ? '1.5px solid rgba(250, 204, 21, 0.9)'
+                  : joyActive
+                    ? '1.5px solid rgba(255, 255, 255, 0.52)'
+                    : '1.5px solid rgba(255, 255, 255, 0.28)',
+              }}
+            >
+              <svg
+                viewBox="0 0 100 100"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="26"
+                  fill="none"
+                  stroke="rgba(255,255,255,0.16)"
+                  strokeWidth="1"
+                />
+                <polygon points="50,11 47,17 53,17" fill={autoSprintLit ? '#facc15' : 'rgba(255,255,255,0.45)'} />
+                <polygon points="50,89 47,83 53,83" fill="rgba(255,255,255,0.35)" />
+                <polygon points="11,50 17,47 17,53" fill="rgba(255,255,255,0.35)" />
+                <polygon points="89,50 83,47 83,53" fill="rgba(255,255,255,0.35)" />
+              </svg>
+
+              <div
+                data-testid="joystick-knob"
+                className="w-11 h-11 rounded-full pointer-events-none"
+                style={{
+                  transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+                  backgroundColor: autoSprintLit
+                    ? 'rgba(250, 204, 21, 0.85)'
+                    : 'rgba(255, 255, 255, 0.32)',
+                  border: autoSprintLit
+                    ? '2px solid #fef08a'
+                    : '1.5px solid rgba(255, 255, 255, 0.72)',
+                }}
+              />
+            </div>,
+          )}
+
+          {renderEditableSlot(
+            'sprint',
+            'SPRINT',
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Toggle sprint"
+              aria-pressed={isSprinting}
+              data-testid="btn-sprint"
+              onPointerDown={(e) => toggleSprint(e, true)}
+              onClick={(e) => toggleSprint(e, false)}
+              className={`${
+                editingHud ? 'pointer-events-none' : 'pointer-events-auto'
+              } touch-none w-[44px] h-[44px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95`}
+              style={{
+                backgroundColor: isSprinting ? 'rgba(250, 204, 21, 0.85)' : 'rgba(14, 18, 24, 0.4)',
+                border: isSprinting
+                  ? '1.5px solid #fef08a'
+                  : '1.5px solid rgba(255, 255, 255, 0.42)',
+                color: isSprinting ? '#0c0f14' : '#ffffff',
+              }}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="w-5 h-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                aria-hidden="true"
+              >
+                <path d="M13 5l7 7-7 7M5 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>,
+          )}
         </div>
+      </div>
 
-        {/* Bottom-Right Row: Reload (Dual Bullets + Refresh Ring) + Crouch (Kneeling Rifleman) */}
-        <div className="flex items-center gap-2.5 pointer-events-none">
+      {/* RIGHT THUMB ZONE: Independently Editable Aim, Right Fire, Jump, Reload & Crouch */}
+      <div
+        className="fixed right-3.5 bottom-3 lg:right-6 lg:bottom-5 flex flex-col items-end gap-2 pointer-events-none"
+        style={{
+          transform: `translate3d(${hudLayout.offsets.actions.x}px, ${hudLayout.offsets.actions.y}px, 0) scale(${hudLayout.controlScale})`,
+          transformOrigin: 'bottom right',
+        }}
+      >
+        {renderEditableSlot(
+          'ads',
+          'AIM',
           <button
             type="button"
             tabIndex={-1}
-            aria-label="Reload weapon"
-            data-testid="btn-reload"
-            onPointerDown={(e) => triggerReload(e, true)}
-            onClick={(e) => triggerReload(e, false)}
-            className="pointer-events-auto touch-none w-[46px] h-[46px] lg:w-[50px] lg:h-[50px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95"
+            aria-label="Toggle aim down sights"
+            aria-pressed={isAds}
+            data-testid="btn-ads"
+            onPointerDown={(e) => toggleAds(e, true)}
+            onClick={(e) => toggleAds(e, false)}
+            className={`${
+              editingHud ? 'pointer-events-none' : 'pointer-events-auto'
+            } touch-none w-[48px] h-[48px] lg:w-[54px] lg:h-[54px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95`}
             style={{
-              backgroundColor: isReloading
-                ? 'rgba(250, 204, 21, 0.88)'
-                : 'rgba(14, 18, 24, 0.42)',
-              border: isReloading
+              backgroundColor: isAds ? 'rgba(250, 204, 21, 0.88)' : 'rgba(14, 18, 24, 0.42)',
+              border: isAds
                 ? '1.5px solid #fef08a'
                 : '1.5px solid rgba(255, 255, 255, 0.48)',
-              color: isReloading ? '#0c0f14' : '#ffffff',
+              color: isAds ? '#0c0f14' : '#ffffff',
             }}
           >
             <svg
-              viewBox="0 0 24 24"
-              className="w-6 h-6"
+              viewBox="0 0 28 28"
+              className="w-6 h-6 lg:w-7 lg:h-7"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.9"
+              strokeWidth="1.8"
               aria-hidden="true"
             >
-              <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" strokeLinecap="round" />
-              <path d="M19.5 4.5v4.2h-4.2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M10 9.5l4 5M12.5 8.5l3 3.8" strokeWidth="2.1" strokeLinecap="round" />
+              <circle cx="14" cy="14" r="8.5" />
+              <circle cx="14" cy="14" r="2.2" fill="currentColor" />
+              <path d="M14 2.5v4.5M14 21v4.5M2.5 14H7M21 14h4.5" strokeLinecap="round" />
             </svg>
-          </button>
+          </button>,
+        )}
 
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="Toggle crouch"
-            aria-pressed={isCrouching}
-            data-testid="btn-crouch"
-            onPointerDown={(e) => toggleCrouch(e, true)}
-            onClick={(e) => toggleCrouch(e, false)}
-            className="pointer-events-auto touch-none w-[46px] h-[46px] lg:w-[50px] lg:h-[50px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95"
-            style={{
-              backgroundColor: isCrouching
-                ? 'rgba(250, 204, 21, 0.88)'
-                : 'rgba(14, 18, 24, 0.42)',
-              border: isCrouching
-                ? '1.5px solid #fef08a'
-                : '1.5px solid rgba(255, 255, 255, 0.48)',
-              color: isCrouching ? '#0c0f14' : '#ffffff',
-            }}
-          >
-            {/* BGMI kneeling soldier silhouette holding rifle (distinct low crouch stance) */}
-            <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor" aria-hidden="true">
-              <circle cx="13" cy="6.8" r="2.1" />
-              <rect x="4" y="10.4" width="8.5" height="1.7" rx="0.6" />
-              <path d="M11 10.2h4.2l1.6 4.4 2.9 1.6-.9 1.7-3.7-2-1.1-2.2-1.9 2.2 1.8 2.9h-2.5l-2.3-3.5 2.4-2.8-.5-2.3z" />
-              <rect x="5" y="19.2" width="14" height="1.3" rx="0.6" opacity="0.55" />
-            </svg>
-          </button>
+        <div className="flex items-center gap-2.5 lg:gap-3 pointer-events-none">
+          {renderEditableSlot(
+            'fire_right',
+            'R-FIRE',
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Fire weapon"
+              data-testid="btn-fire"
+              onPointerDown={handleFireDown}
+              onPointerMove={handleFireMove}
+              onPointerUp={handleFireUp}
+              onPointerCancel={handleFireUp}
+              onLostPointerCapture={handleFireUp}
+              className={`${
+                editingHud ? 'pointer-events-none' : 'pointer-events-auto'
+              } touch-none w-[68px] h-[68px] lg:w-[76px] lg:h-[76px] rounded-full flex items-center justify-center shadow-xl transition-transform duration-75`}
+              style={{
+                transform: firePressed ? 'scale(0.92)' : 'scale(1)',
+                backgroundColor: firePressed
+                  ? 'rgba(250, 204, 21, 0.36)'
+                  : 'rgba(14, 18, 24, 0.48)',
+                border: firePressed
+                  ? '2px solid #facc15'
+                  : '2px solid rgba(255, 255, 255, 0.72)',
+                boxShadow:
+                  'inset 0 0 0 3px rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.42)',
+              }}
+            >
+              <BulletFireIcon className="w-9 h-9 lg:w-10 lg:h-10" accented />
+            </button>,
+          )}
+
+          {renderEditableSlot(
+            'jump',
+            'JUMP',
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Jump"
+              data-testid="btn-jump"
+              onPointerDown={handleJumpDown}
+              onPointerUp={handleJumpUp}
+              onPointerCancel={handleJumpUp}
+              onLostPointerCapture={handleJumpUp}
+              className={`${
+                editingHud ? 'pointer-events-none' : 'pointer-events-auto'
+              } touch-none w-[48px] h-[48px] lg:w-[54px] lg:h-[54px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95`}
+              style={{
+                backgroundColor: jumpPressed
+                  ? 'rgba(255, 255, 255, 0.88)'
+                  : 'rgba(14, 18, 24, 0.42)',
+                border: '1.5px solid rgba(255, 255, 255, 0.48)',
+                color: jumpPressed ? '#0c0f14' : '#ffffff',
+              }}
+            >
+              <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor" aria-hidden="true">
+                <path d="M5 6.5L8 3.5l3 3H9v2H7v-2H5z" opacity="0.85" />
+                <circle cx="15" cy="6" r="2" />
+                <path d="M13.2 9l-3.4 2.5-2.6-.5-.4 1.8 3.7.7 1.8-1.2 1.2 1.7-3 4.3 1.6 1.1 3.7-5.3-1-2.2 2.2-1.1 2.2 1.6 1-1.5-3.1-2.3-2.5 1-1.4-1.6z" />
+              </svg>
+            </button>,
+          )}
+        </div>
+
+        <div className="flex items-center gap-2.5 pointer-events-none">
+          {renderEditableSlot(
+            'reload',
+            'RELOAD',
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Reload weapon"
+              data-testid="btn-reload"
+              onPointerDown={(e) => triggerReload(e, true)}
+              onClick={(e) => triggerReload(e, false)}
+              className={`${
+                editingHud ? 'pointer-events-none' : 'pointer-events-auto'
+              } touch-none w-[46px] h-[46px] lg:w-[50px] lg:h-[50px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95`}
+              style={{
+                backgroundColor: isReloading
+                  ? 'rgba(250, 204, 21, 0.88)'
+                  : 'rgba(14, 18, 24, 0.42)',
+                border: isReloading
+                  ? '1.5px solid #fef08a'
+                  : '1.5px solid rgba(255, 255, 255, 0.48)',
+                color: isReloading ? '#0c0f14' : '#ffffff',
+              }}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="w-6 h-6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                aria-hidden="true"
+              >
+                <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" strokeLinecap="round" />
+                <path d="M19.5 4.5v4.2h-4.2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M10 9.5l4 5M12.5 8.5l3 3.8" strokeWidth="2.1" strokeLinecap="round" />
+              </svg>
+            </button>,
+          )}
+
+          {renderEditableSlot(
+            'crouch',
+            'CROUCH',
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Toggle crouch"
+              aria-pressed={isCrouching}
+              data-testid="btn-crouch"
+              onPointerDown={(e) => toggleCrouch(e, true)}
+              onClick={(e) => toggleCrouch(e, false)}
+              className={`${
+                editingHud ? 'pointer-events-none' : 'pointer-events-auto'
+              } touch-none w-[46px] h-[46px] lg:w-[50px] lg:h-[50px] rounded-full flex items-center justify-center transition-transform duration-75 active:scale-95`}
+              style={{
+                backgroundColor: isCrouching
+                  ? 'rgba(250, 204, 21, 0.88)'
+                  : 'rgba(14, 18, 24, 0.42)',
+                border: isCrouching
+                  ? '1.5px solid #fef08a'
+                  : '1.5px solid rgba(255, 255, 255, 0.48)',
+                color: isCrouching ? '#0c0f14' : '#ffffff',
+              }}
+            >
+              <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor" aria-hidden="true">
+                <circle cx="13" cy="6.8" r="2.1" />
+                <rect x="4" y="10.4" width="8.5" height="1.7" rx="0.6" />
+                <path d="M11 10.2h4.2l1.6 4.4 2.9 1.6-.9 1.7-3.7-2-1.1-2.2-1.9 2.2 1.8 2.9h-2.5l-2.3-3.5 2.4-2.8-.5-2.3z" />
+                <rect x="5" y="19.2" width="14" height="1.3" rx="0.6" opacity="0.55" />
+              </svg>
+            </button>,
+          )}
         </div>
       </div>
     </div>
