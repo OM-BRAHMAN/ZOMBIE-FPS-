@@ -31,6 +31,7 @@ import {
   DEFAULT_TOUCH_SENSITIVITY,
   determineZombieDrop,
   getAmmoColorTier,
+  getEmotePreset,
   getGraphicsModePreset,
   getTutorialStepMeta,
   getWaveZombieCount,
@@ -49,6 +50,8 @@ import {
   pickZombieArchetypeForWave,
   PLAYER_MAX_HP,
   reconcileKillFeedItems,
+  sanitizeChatMessage,
+  sanitizeEmoteId,
   shouldAutoReload,
   shouldAutoSwitchToKnife,
   shouldPauseSimulationDuringHudEdit,
@@ -65,11 +68,13 @@ import {
   WEAPON_CONFIGS,
   type ActiveHandMode,
   type AmmoColorTier,
+  type AtmosphereSceneMode,
   type AudioMixSettings,
   type BarrelLogicState,
   type BoxObstacle,
   type CombatTutorialState,
   type DropType,
+  type EmoteId,
   type FpsBoosterState,
   clampPlayerInsideRedCage,
   INITIAL_DUEL_HUD,
@@ -126,6 +131,7 @@ import {
 } from './multiplayerClient';
 import {
   createRemoteSoldierRig,
+  triggerRemoteSoldierEmote,
   updateRemoteSoldierRig,
   type RemoteSoldierRig,
 } from './remotePlayerBuilder';
@@ -140,8 +146,14 @@ import {
   applyLobbyHeroWeapon,
   createLobbyHeroRig,
   selectLobbyHeroCharacter,
+  triggerLobbyHeroEmote,
   type LobbyHeroRig,
 } from './lobbyHeroBuilder';
+import {
+  createArenaAtmosphere,
+  updateArenaAtmosphere,
+  type ArenaAtmosphereRig,
+} from './atmosphereSystem';
 import type { LobbyCharacterId, OutfitId } from './fpsRules';
 import { FpsAudioEngine } from './audio';
 
@@ -230,10 +242,21 @@ export interface HudSnapshot {
   headshotMarkerTimer: number;
   killStreakBanner: string | null;
   pickupToast: PickupToast | null;
+  activeEmote: ActiveEmoteHud | null;
   minimap: MinimapSnapshot;
   multiplayer: MultiplayerHudState;
   tutorial: TutorialHudState;
   pointerLocked: boolean;
+}
+
+export interface ActiveEmoteHud {
+  id: EmoteId;
+  label: string;
+  emoji: string;
+  accentColor: string;
+  senderName: string;
+  isSelf: boolean;
+  seq: number;
 }
 
 export interface TouchInputBridge {
@@ -369,6 +392,10 @@ export class FpsEngine {
   private graphicsMode: GraphicsModeId = DEFAULT_GRAPHICS_MODE;
   private fpsBooster: FpsBoosterState;
   private arenaLighting!: ArenaLightingRefs;
+  private arenaAtmosphere!: ArenaAtmosphereRig;
+  private activeEmote: ActiveEmoteHud | null = null;
+  private activeEmoteTimer = 0;
+  private emoteSeq = 0;
   private player: PlayerKinematics = createInitialPlayer();
   private arsenal: Record<WeaponId, WeaponRuntimeState> = createInitialArsenal();
   private currentWeapon: WeaponId = 'mk_23';
@@ -852,7 +879,40 @@ export class FpsEngine {
         this.pushHud(true);
       },
       onChat: (ev) => {
-        this.mpChatMessages = [ev, ...this.mpChatMessages].slice(0, 4);
+        this.mpChatMessages = [...this.mpChatMessages, ev].slice(-6);
+        this.pushHud(true);
+      },
+      onEmote: (ev) => {
+        const preset = getEmotePreset(ev.emoteId);
+        const isSelf = ev.id === this.mpSelfId;
+        if (!isSelf) {
+          const entry = this.remotePlayers.get(ev.id);
+          if (entry) {
+            triggerRemoteSoldierEmote(entry.rig, ev.emoteId);
+          }
+          this.audio.playEmoteSfx(ev.emoteId);
+        }
+        this.activeEmote = {
+          id: preset.id,
+          label: preset.name,
+          emoji: preset.emoji,
+          accentColor: preset.accentColor,
+          senderName: ev.name,
+          isSelf,
+          seq: ++this.emoteSeq,
+        };
+        this.activeEmoteTimer = preset.durationSec;
+        this.mpChatMessages = [
+          ...this.mpChatMessages,
+          {
+            id: `em_${ev.timestamp}_${this.emoteSeq}`,
+            senderId: ev.id,
+            name: ev.name,
+            team: ev.team,
+            text: `${preset.emoji} ${preset.name}!`,
+            timestamp: ev.timestamp,
+          },
+        ].slice(-6);
         this.pushHud(true);
       },
     });
@@ -875,6 +935,11 @@ export class FpsEngine {
     this.arenaLighting = result.lighting;
     this.disposables.push(...result.disposables);
     this.shadowTexture = shadowTexture;
+
+    // Volumetric fog sheets, angled sunbeam god-rays, and GPU atmospheric lighting particles
+    this.arenaAtmosphere = createArenaAtmosphere(this.graphicsMode);
+    this.scene.add(this.arenaAtmosphere.root);
+    this.disposables.push(...this.arenaAtmosphere.disposables);
     this.setGraphicsMode(this.graphicsMode);
 
     // 3D BGMI Hero Soldier Lobby Showcase staged in the sunlit TDM courtyard
@@ -1398,6 +1463,56 @@ export class FpsEngine {
     }
   }
 
+  public triggerEmote(rawEmoteId: EmoteId): void {
+    const emoteId = sanitizeEmoteId(rawEmoteId);
+    if (!emoteId) return;
+    const preset = getEmotePreset(emoteId);
+    this.audio.unlockAndPreload();
+    this.audio.playEmoteSfx(emoteId);
+
+    if (this.phase === 'title') {
+      triggerLobbyHeroEmote(this.lobbyHeroRig, emoteId);
+      if (this.isSoftwareGl && !this.disposed) {
+        animateLobbyHeroRig(this.lobbyHeroRig, this.titleOrbitAngle, 0.14);
+        this.renderer.render(this.scene, this.camera);
+      }
+    } else if (this.phase === 'playing') {
+      // Expressive first-person celebration tilt so solo & MP players feel the emote physically
+      this.weaponKickRotX = -0.18;
+      this.weaponKickRotZ = emoteId === 'hey' ? 0.28 : emoteId === 'clap' ? -0.24 : 0.18;
+      if (this.mode === 'multiplayer' && this.mpStatus === 'connected') {
+        this.mpClient.sendEmote(emoteId);
+      }
+    }
+
+    this.activeEmote = {
+      id: preset.id,
+      label: preset.name,
+      emoji: preset.emoji,
+      accentColor: preset.accentColor,
+      senderName: this.mpPlayerName || 'YOU',
+      isSelf: true,
+      seq: ++this.emoteSeq,
+    };
+    this.activeEmoteTimer = preset.durationSec;
+    this.pushHud(true);
+  }
+
+  public releaseInputForOverlay(): void {
+    this.clearHeldInputs();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+  }
+
+  private getAtmosphereMode(): AtmosphereSceneMode {
+    if (this.phase === 'title') return 'title';
+    if (this.mode === 'multiplayer') {
+      return 'tdm';
+    }
+    return 'zombie';
+  }
+
   public setMuted(muted: boolean): void {
     this.audio.muted = muted;
   }
@@ -1503,6 +1618,17 @@ export class FpsEngine {
         }
       }
     });
+
+    if (this.arenaAtmosphere && this.arenaLighting) {
+      updateArenaAtmosphere(
+        this.arenaAtmosphere,
+        this.arenaLighting.fog,
+        0.04,
+        this.getAtmosphereMode(),
+        this.wave,
+        this.graphicsMode,
+      );
+    }
 
     if (!this.disposed) {
       this.renderer.render(this.scene, this.camera);
@@ -1870,6 +1996,7 @@ export class FpsEngine {
     for (const entry of this.remotePlayers.values()) {
       this.scene.remove(entry.rig.root);
       entry.rig.nameTex.dispose();
+      entry.rig.emoteTex.dispose();
     }
     this.remotePlayers.clear();
   }
@@ -1934,6 +2061,7 @@ export class FpsEngine {
     if (existing) {
       this.scene.remove(existing.rig.root);
       existing.rig.nameTex.dispose();
+      existing.rig.emoteTex.dispose();
     }
     const rig = createRemoteSoldierRig(player, this.shadowTexture, this.isSoftwareGl);
     rig.root.visible = player.alive;
@@ -1946,6 +2074,7 @@ export class FpsEngine {
     if (!existing) return;
     this.scene.remove(existing.rig.root);
     existing.rig.nameTex.dispose();
+    existing.rig.emoteTex.dispose();
     this.remotePlayers.delete(playerId);
   }
 
@@ -2159,27 +2288,27 @@ export class FpsEngine {
     this.mode = 'multiplayer';
     this.mpTeam = 'red';
     this.mpPlayerName = playerName;
-    this.zombieKills = kind === 'duel' ? 3 : 14;
-    this.headshots = kind === 'duel' ? 2 : 6;
+    this.zombieKills = kind === 'duel' ? 5 : 14;
+    this.headshots = kind === 'duel' ? 3 : 6;
     if (kind === 'duel') {
       this.mpRoomType = 'duel_1v1';
       this.mpRoomCode = 'DUEL-CAGE';
-      this.mpRedScore = 3;
+      this.mpRedScore = 5;
       this.mpBlueScore = 1;
       this.tdmVictoryHud = { ...INITIAL_TDM_VICTORY };
       this.duelHud = {
         ...INITIAL_DUEL_HUD,
         active: true,
         phase: 'match_end',
-        round: 4,
-        totalRounds: 5,
-        winTarget: 3,
+        round: 6,
+        totalRounds: 9,
+        winTarget: 5,
         cageOpen: true,
         redName: playerName,
         blueName: 'RAJ_KING',
-        redScore: 3,
+        redScore: 5,
         blueScore: 1,
-        roundHistory: ['red', 'blue', 'red', 'red'],
+        roundHistory: ['red', 'blue', 'red', 'red', 'red', 'red'],
         lastRoundWinnerName: playerName,
         lastRoundWinnerTeam: 'red',
         lastRoundLoserName: 'RAJ_KING',
@@ -2211,8 +2340,10 @@ export class FpsEngine {
   }
 
   public sendRoomChat(text: string): void {
+    const cleaned = sanitizeChatMessage(text);
+    if (!cleaned) return;
     if (this.mode === 'multiplayer' && this.mpStatus === 'connected') {
-      this.mpClient.sendChat(text);
+      this.mpClient.sendChat(cleaned);
     }
   }
 
@@ -3011,6 +3142,23 @@ export class FpsEngine {
         z.rig.root.visible = false;
       }
       animateLobbyHeroRig(this.lobbyHeroRig, this.titleOrbitAngle, clampedDt);
+      if (this.activeEmoteTimer > 0) {
+        this.activeEmoteTimer = Math.max(0, this.activeEmoteTimer - clampedDt);
+        if (this.activeEmoteTimer <= 0) {
+          this.activeEmote = null;
+          this.pushHud(true);
+        }
+      }
+      if (this.arenaAtmosphere && this.arenaLighting) {
+        updateArenaAtmosphere(
+          this.arenaAtmosphere,
+          this.arenaLighting.fog,
+          clampedDt,
+          'title',
+          this.wave,
+          this.graphicsMode,
+        );
+      }
       return;
     }
 
@@ -3111,9 +3259,28 @@ export class FpsEngine {
       clampedDt,
     );
 
-    // Decay fight banner & kill streak timers
+    // Dynamic volumetric fog sheets, god-ray sunbeams, and drifting lighting particles
+    if (this.arenaAtmosphere && this.arenaLighting) {
+      updateArenaAtmosphere(
+        this.arenaAtmosphere,
+        this.arenaLighting.fog,
+        clampedDt,
+        this.getAtmosphereMode(),
+        this.wave,
+        this.graphicsMode,
+      );
+    }
+
+    // Decay fight banner, active emote banner & kill streak timers
     if (this.duelHud.fightBannerTimer > 0) {
       this.duelHud.fightBannerTimer = Math.max(0, this.duelHud.fightBannerTimer - clampedDt);
+    }
+    if (this.activeEmoteTimer > 0) {
+      this.activeEmoteTimer = Math.max(0, this.activeEmoteTimer - clampedDt);
+      if (this.activeEmoteTimer <= 0) {
+        this.activeEmote = null;
+        this.pushHud(true);
+      }
     }
     if (this.killStreakTimer > 0) {
       this.killStreakTimer = Math.max(0, this.killStreakTimer - clampedDt);
@@ -3834,6 +4001,7 @@ export class FpsEngine {
       headshotMarkerTimer: this.headshotMarkerTimer,
       killStreakBanner: this.killStreakBanner,
       pickupToast: this.pickupToast,
+      activeEmote: this.activeEmote,
       minimap,
       multiplayer: {
         status: this.mpStatus,

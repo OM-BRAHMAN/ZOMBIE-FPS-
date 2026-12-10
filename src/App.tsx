@@ -27,6 +27,7 @@ import {
   updateSingleHudControl,
   type AudioMixSettings,
   type CareerProfile,
+  type EmoteId,
   type GraphicsModeId,
   type HeadshotSoundId,
   type HitFeedbackSettings,
@@ -36,6 +37,7 @@ import {
   type LobbyCharacterId,
   type LobbyModeId,
   type OutfitId,
+  type QuickMatchMode,
   type WeaponId,
 } from './game/fpsRules';
 import {
@@ -128,6 +130,7 @@ const INITIAL_HUD: HudSnapshot = {
   headshotMarkerTimer: 0,
   pickupToast: null,
   killStreakBanner: null,
+  activeEmote: null,
   minimap: INITIAL_MINIMAP_SNAPSHOT,
   multiplayer: {
     status: 'disconnected',
@@ -299,7 +302,19 @@ export function App() {
   const [sentFriendIds, setSentFriendIds] = useState<string[]>([]);
   const [sentChallengeIds, setSentChallengeIds] = useState<string[]>([]);
   const [socialToast, setSocialToast] = useState<string | null>(null);
+  const [quickMatch, setQuickMatch] = useState<{
+    searching: boolean;
+    mode: QuickMatchMode;
+    queueCount: number;
+    startedAt: number | null;
+  }>({
+    searching: false,
+    mode: 'tdm',
+    queueCount: 0,
+    startedAt: null,
+  });
   const socialClientRef = useRef<SocialClient | null>(null);
+  const pendingQuickMatchModeRef = useRef<QuickMatchMode | null>(null);
   const socialToastTimerRef = useRef<number | null>(null);
   const careerRef = useRef<CareerProfile>(career);
   careerRef.current = career;
@@ -736,7 +751,14 @@ export function App() {
   useEffect(() => {
     if (!loadingDone || authStage !== 'ready') return;
     const client = new SocialClient({
-      onConnectionChange: (connected) => setSocialConnected(connected),
+      onConnectionChange: (connected) => {
+        setSocialConnected(connected);
+        if (connected && pendingQuickMatchModeRef.current) {
+          const queuedMode = pendingQuickMatchModeRef.current;
+          pendingQuickMatchModeRef.current = null;
+          socialClientRef.current?.joinQuickMatch(queuedMode);
+        }
+      },
       onOnlineList: (users) => setOnlineSocialUsers(users),
       onFriendRequestReceived: (req) => {
         setFriendRequests((prev) =>
@@ -768,8 +790,29 @@ export function App() {
       onDuelStart: (roomCode, opponentName) => {
         setDuelChallenges([]);
         setSentChallengeIds([]);
+        setQuickMatch({ searching: false, mode: 'tdm', queueCount: 0, startedAt: null });
+        pendingQuickMatchModeRef.current = null;
         pushSocialToast(`1v1 Red Cage vs ${opponentName} — Entering Cage!`);
         handleJoinMultiplayer(roomCode, careerRef.current.callsign, 'duel_1v1');
+      },
+      onQuickMatchStatus: (ev) => {
+        setQuickMatch((prev) => ({
+          searching: ev.searching,
+          mode: ev.mode,
+          queueCount: ev.queueCount,
+          startedAt: ev.searching ? (prev.startedAt ?? Date.now()) : null,
+        }));
+      },
+      onQuickMatchFound: (ev) => {
+        pendingQuickMatchModeRef.current = null;
+        setQuickMatch({ searching: false, mode: ev.roomType, queueCount: 0, startedAt: null });
+        const mates = ev.matchedNames.filter((n) => n !== careerRef.current.callsign);
+        const label =
+          mates.length > 0
+            ? `Quick Match Found with ${mates.slice(0, 2).join(', ')} (${ev.roomCode})!`
+            : `Quick Match Ready — Entering ${ev.roomCode}!`;
+        pushSocialToast(label);
+        handleJoinMultiplayer(ev.roomCode, careerRef.current.callsign, ev.roomType);
       },
       onToast: (message) => pushSocialToast(message),
     });
@@ -1107,6 +1150,51 @@ export function App() {
     engineRef.current?.sendRoomChat(text);
   }, []);
 
+  const handleTriggerEmote = useCallback((emoteId: EmoteId) => {
+    engineRef.current?.triggerEmote(emoteId);
+  }, []);
+
+  const handleReleaseInputForOverlay = useCallback(() => {
+    engineRef.current?.releaseInputForOverlay();
+  }, []);
+
+  const handleStartQuickMatch = useCallback((mode: QuickMatchMode) => {
+    setMultiplayerOpen(false);
+    setSocialOpen(false);
+    setSettingsOpen(false);
+    setQuickMatch((prev) => ({
+      searching: true,
+      mode,
+      queueCount: Math.max(1, prev.queueCount),
+      startedAt: prev.searching ? prev.startedAt ?? Date.now() : Date.now(),
+    }));
+    if (socialClientRef.current && socialConnected) {
+      pendingQuickMatchModeRef.current = null;
+      socialClientRef.current.joinQuickMatch(mode);
+    } else {
+      pendingQuickMatchModeRef.current = mode;
+      socialClientRef.current?.joinQuickMatch(mode);
+    }
+  }, [socialConnected]);
+
+  const handleCancelQuickMatch = useCallback(() => {
+    pendingQuickMatchModeRef.current = null;
+    setQuickMatch({ searching: false, mode: 'tdm', queueCount: 0, startedAt: null });
+    socialClientRef.current?.cancelQuickMatch();
+  }, []);
+
+  const handleDeployQuickMatchNow = useCallback((mode: QuickMatchMode) => {
+    pendingQuickMatchModeRef.current = null;
+    if (socialClientRef.current && socialConnected) {
+      socialClientRef.current.deployQuickMatchNow(mode);
+    } else {
+      const prefix = mode === 'duel_1v1' ? 'DUEL' : 'QM';
+      const fallbackCode = `${prefix}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      setQuickMatch({ searching: false, mode, queueCount: 0, startedAt: null });
+      handleJoinMultiplayer(fallbackCode, careerRef.current.callsign, mode);
+    }
+  }, [socialConnected, handleJoinMultiplayer]);
+
   const handleDuelRematch = useCallback(() => {
     engineRef.current?.requestDuelRematch();
   }, []);
@@ -1185,6 +1273,8 @@ export function App() {
         onUseMedkit={handleUseMedkit}
         onSkipTutorial={handleSkipTutorial}
         onSendChat={handleSendRoomChat}
+        onTriggerEmote={handleTriggerEmote}
+        onReleaseInputForOverlay={handleReleaseInputForOverlay}
       />
 
       {/* 1v1 5-Round Red Cage Animated Overlays (5s Cage Countdown, FIGHT!, 1-0 Score Pop, Victory Particles & Rank Badge) */}
@@ -1268,8 +1358,14 @@ export function App() {
             accountEmail={firebaseUser?.email ?? null}
             socialOnlineCount={onlineSocialUsers.length}
             pendingSocialCount={friendRequests.length + duelChallenges.length}
+            activeEmote={hud.activeEmote}
+            quickMatch={quickMatch}
             onSelectMode={setSelectedLobbyMode}
             onStartSelectedMode={handleStartSelectedMode}
+            onStartQuickMatch={handleStartQuickMatch}
+            onCancelQuickMatch={handleCancelQuickMatch}
+            onDeployQuickMatchNow={handleDeployQuickMatchNow}
+            onTriggerEmote={handleTriggerEmote}
             onStartQuickDuel1v1={handleStartQuickDuel1v1}
             onStartTutorial={handleStartTutorial}
             onOpenMultiplayerRooms={() => {
@@ -1341,6 +1437,7 @@ export function App() {
           initialRoomCode={inviteRoomCode}
           connectionError={hud.multiplayer.errorMessage}
           onJoinRoom={(code, name) => handleJoinMultiplayer(code, name)}
+          onStartQuickMatch={handleStartQuickMatch}
           onClose={() => setMultiplayerOpen(false)}
         />
       )}

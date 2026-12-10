@@ -74,7 +74,7 @@ export const DuelOverlay: React.FC<DuelOverlayProps> = ({
           className="fixed top-20 left-1/2 -translate-x-1/2 pointer-events-auto w-[92vw] max-w-md tactical-panel border-2 border-red-500/80 bg-stone-950/92 p-4 text-center shadow-2xl duel-pop-in"
         >
           <div className="font-hud-mono text-[10px] font-extrabold uppercase tracking-[0.22em] text-red-400">
-            1v1 RED CAGE ARENA · 5 ROUNDS
+            1v1 RED CAGE ARENA · FIRST TO {duel.winTarget} WINS
           </div>
           <div className="font-display text-lg font-extrabold uppercase tracking-wider text-white mt-1">
             Waiting for Opponent to Enter Cage...
@@ -113,7 +113,7 @@ export const DuelOverlay: React.FC<DuelOverlayProps> = ({
             className="fixed left-1/2 top-[36%] -translate-x-1/2 -translate-y-1/2 flex flex-col items-center text-center pointer-events-none"
           >
             <div className="px-4 py-1 border border-red-400/80 bg-red-950/85 font-hud-mono text-[11px] sm:text-xs font-extrabold uppercase tracking-[0.24em] text-red-200 shadow-lg">
-              ROUND {duel.round} / {duel.totalRounds} · RED CAGE LOCKED
+              ROUND {duel.round} · FIRST TO {duel.winTarget} · RED CAGE LOCKED
             </div>
             <div
               key={duel.cageSecondsLeft}
@@ -174,7 +174,7 @@ export const DuelOverlay: React.FC<DuelOverlayProps> = ({
               className="font-hud-mono text-xs font-extrabold uppercase tracking-[0.26em]"
               style={{ color: iWonLastRound ? '#6ee7b7' : '#fca5a5' }}
             >
-              ROUND {duel.round} OF {duel.totalRounds} COMPLETE
+              ROUND {duel.round} COMPLETE · FIRST TO {duel.winTarget} WINS
             </div>
 
             <div
@@ -222,24 +222,33 @@ export const DuelOverlay: React.FC<DuelOverlayProps> = ({
               </div>
             </div>
 
-            {/* 5-Round History Pips */}
-            <div className="flex items-center justify-center gap-2 mb-4">
-              {Array.from({ length: duel.totalRounds }, (_, idx) => {
-                const winner = duel.roundHistory[idx];
-                const bg =
-                  winner === selfTeam
-                    ? '#34d399'
-                    : winner
-                      ? '#ef4444'
-                      : 'rgba(255, 255, 255, 0.14)';
-                return (
+            {/* First-to-5 Win Progress Pips (My Score vs Opponent Score) */}
+            <div className="flex items-center justify-center gap-4 mb-4">
+              <div className="flex items-center gap-1.5" aria-label={`Your wins ${myScore} of ${duel.winTarget}`}>
+                {Array.from({ length: duel.winTarget }, (_, idx) => (
                   <span
-                    key={idx}
-                    className="h-2.5 w-8 border border-white/20"
-                    style={{ backgroundColor: bg }}
+                    key={`self-${idx}`}
+                    className="h-2.5 w-5 border border-white/25"
+                    style={{
+                      backgroundColor: idx < myScore ? '#34d399' : 'rgba(255, 255, 255, 0.12)',
+                    }}
                   />
-                );
-              })}
+                ))}
+              </div>
+              <span className="font-hud-mono text-[10px] font-bold uppercase text-amber-300/80">
+                FT{duel.winTarget}
+              </span>
+              <div className="flex items-center gap-1.5" aria-label={`Opponent wins ${oppScore} of ${duel.winTarget}`}>
+                {Array.from({ length: duel.winTarget }, (_, idx) => (
+                  <span
+                    key={`opp-${idx}`}
+                    className="h-2.5 w-5 border border-white/25"
+                    style={{
+                      backgroundColor: idx < oppScore ? '#ef4444' : 'rgba(255, 255, 255, 0.12)',
+                    }}
+                  />
+                ))}
+              </div>
             </div>
 
             {/* Next Round Progress Bar */}
@@ -289,7 +298,7 @@ export const DuelOverlay: React.FC<DuelOverlayProps> = ({
           >
             <div className="flex-1 min-h-0 modal-scroll pr-0.5">
               <div className="font-hud-mono text-[11px] font-bold tracking-[0.24em] text-amber-300/95">
-                1v1 Red Cage · 5-Round Series Complete
+                1v1 Red Cage · First to {duel.winTarget} Series Complete
               </div>
 
               <h2
@@ -339,27 +348,20 @@ export const DuelOverlay: React.FC<DuelOverlayProps> = ({
                 </div>
               </div>
 
-              {/* Round-by-Round Breakdown */}
-              <div className="flex items-center justify-center gap-2 pb-1">
-                {Array.from({ length: duel.totalRounds }, (_, idx) => {
-                  const winner = duel.roundHistory[idx];
+              {/* Played Round-by-Round Breakdown */}
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pb-1">
+                {duel.roundHistory.map((winner, idx) => {
                   const won = winner === selfTeam;
                   return (
                     <div
                       key={idx}
                       className="px-2.5 py-1 border font-hud-mono text-[10px] font-bold uppercase tabular-nums"
                       style={{
-                        backgroundColor: !winner
-                          ? 'rgba(255,255,255,0.04)'
-                          : won
-                            ? 'rgba(16, 185, 129, 0.2)'
-                            : 'rgba(239, 68, 68, 0.2)',
-                        borderColor: !winner
-                          ? 'rgba(255,255,255,0.12)'
-                          : won
-                            ? '#34d399'
-                            : '#ef4444',
-                        color: !winner ? '#64748b' : won ? '#6ee7b7' : '#fca5a5',
+                        backgroundColor: won
+                          ? 'rgba(16, 185, 129, 0.2)'
+                          : 'rgba(239, 68, 68, 0.2)',
+                        borderColor: won ? '#34d399' : '#ef4444',
+                        color: won ? '#6ee7b7' : '#fca5a5',
                       }}
                     >
                       R{idx + 1}
@@ -376,7 +378,7 @@ export const DuelOverlay: React.FC<DuelOverlayProps> = ({
                 onClick={onRematch}
                 className="tactical-btn flex-1 sm:flex-none min-h-[42px] px-6 py-2 bg-amber-500 hover:bg-amber-400 text-stone-950 font-display text-xs sm:text-sm font-extrabold uppercase tracking-[0.14em] whitespace-nowrap transition-colors"
               >
-                Rematch (5 Rounds)
+                Rematch (First to {duel.winTarget})
               </button>
               <button
                 type="button"

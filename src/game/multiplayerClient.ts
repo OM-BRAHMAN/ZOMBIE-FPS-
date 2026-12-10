@@ -2,6 +2,7 @@ import {
   sanitizePlayerName,
   sanitizeRoomCode,
   type DuelPhase,
+  type EmoteId,
   type LobbyCharacterId,
   type OutfitId,
   type WeaponId,
@@ -61,9 +62,18 @@ export interface KillFeedEntry {
 
 export interface RoomChatEntry {
   id: string;
+  senderId?: string;
   name: string;
   team: TeamId;
   text: string;
+  timestamp: number;
+}
+
+export interface RemoteEmoteEvent {
+  id: string;
+  name: string;
+  team: TeamId;
+  emoteId: EmoteId;
   timestamp: number;
 }
 
@@ -168,6 +178,7 @@ export interface MultiplayerCallbacks {
   onTdmMatchEnd: (tdmVictory: ServerTdmVictoryState) => void;
   onTdmReset: (players: RemotePlayerState[], targetScore: number) => void;
   onChat: (ev: RoomChatEntry) => void;
+  onEmote: (ev: RemoteEmoteEvent) => void;
 }
 
 export class MultiplayerClient {
@@ -377,6 +388,9 @@ export class MultiplayerClient {
       case 'player:chat':
         this.callbacks.onChat(msg as unknown as RoomChatEntry);
         break;
+      case 'player:emote':
+        this.callbacks.onEmote(msg as unknown as RemoteEmoteEvent);
+        break;
       default:
         break;
     }
@@ -442,6 +456,10 @@ export class MultiplayerClient {
 
   public sendChat(text: string): void {
     this.send({ type: 'player:chat', text });
+  }
+
+  public sendEmote(emoteId: EmoteId): void {
+    this.send({ type: 'player:emote', emoteId });
   }
 
   public disconnect(): void {

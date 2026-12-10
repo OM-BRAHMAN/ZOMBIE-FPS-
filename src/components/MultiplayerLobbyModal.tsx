@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { sanitizePlayerName, sanitizeRoomCode } from '../game/fpsRules';
+import { sanitizePlayerName, sanitizeRoomCode, type QuickMatchMode } from '../game/fpsRules';
 
 interface LiveRoomSummary {
   roomCode: string;
@@ -15,6 +15,7 @@ interface MultiplayerLobbyModalProps {
   initialRoomCode?: string;
   connectionError: string | null;
   onJoinRoom: (roomCode: string, playerName: string) => void;
+  onStartQuickMatch: (mode: QuickMatchMode) => void;
   onClose: () => void;
 }
 
@@ -29,6 +30,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   initialRoomCode,
   connectionError,
   onJoinRoom,
+  onStartQuickMatch,
   onClose,
 }) => {
   const [roomCode, setRoomCode] = useState<string>(() =>
@@ -214,10 +216,13 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
           <button
             type="button"
             data-testid="btn-mp-quick-match"
-            onClick={() => handleDeploy('GLOBAL-TDM')}
+            onClick={() => {
+              onClose();
+              onStartQuickMatch('tdm');
+            }}
             className="tactical-btn min-h-[46px] px-4 bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-bold text-sm uppercase tracking-[0.14em] shadow-lg transition-colors"
           >
-            Quick Match (Public)
+            Quick Match (Auto-Pair)
           </button>
         </div>
 

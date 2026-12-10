@@ -1,12 +1,15 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   computeCompassHeadingDeg,
   createMultiTouchState,
   DEFAULT_HUD_CONTROL_CONFIG,
+  EMOTE_PRESETS,
   getCompassWindowTicks,
+  MAX_CHAT_MESSAGE_LENGTH,
   QUICK_CHAT_PRESETS,
   shouldAcceptInstantTap,
   WEAPON_CONFIGS,
+  type EmoteId,
   type HitFeedbackSettings,
   type HudControlConfig,
   type HudControlId,
@@ -37,6 +40,8 @@ interface GameHudProps {
   onUseMedkit: () => void;
   onSkipTutorial: () => void;
   onSendChat: (text: string) => void;
+  onTriggerEmote: (emoteId: EmoteId) => void;
+  onReleaseInputForOverlay: () => void;
 }
 
 /**
@@ -115,8 +120,13 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUseMedkit,
   onSkipTutorial,
   onSendChat,
+  onTriggerEmote,
+  onReleaseInputForOverlay,
 }) => {
   const [chatOpen, setChatOpen] = useState(false);
+  const [emoteOpen, setEmoteOpen] = useState(false);
+  const [chatDraft, setChatDraft] = useState('');
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<{
     id: HudControlId;
     pointerId: number;
@@ -127,6 +137,45 @@ export const GameHud: React.FC<GameHudProps> = ({
     scaleDivisor: number;
   } | null>(null);
   const hudTapRef = useRef(createMultiTouchState());
+
+  useEffect(() => {
+    if (chatOpen) {
+      onReleaseInputForOverlay();
+      window.setTimeout(() => chatInputRef.current?.focus(), 20);
+    }
+  }, [chatOpen, onReleaseInputForOverlay]);
+
+  useEffect(() => {
+    if (hud.phase !== 'playing') {
+      setChatOpen(false);
+      setEmoteOpen(false);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (document.activeElement?.tagName ?? '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea') {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setChatOpen(false);
+          (document.activeElement as HTMLElement | null)?.blur();
+        }
+        return;
+      }
+      if (editingHud) return;
+      if (e.code === 'KeyB') {
+        e.preventDefault();
+        setChatOpen(false);
+        setEmoteOpen((v) => !v);
+      } else if (e.code === 'KeyT' && hud.mode === 'multiplayer') {
+        e.preventDefault();
+        setEmoteOpen(false);
+        setChatOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hud.phase, hud.mode, editingHud]);
 
   if (hud.phase !== 'playing') return null;
 
@@ -767,7 +816,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   className="flex items-center gap-2 px-3 py-1 border border-red-500/65 bg-stone-950/88 font-hud-mono text-[11px] font-extrabold uppercase tracking-wider shadow-lg"
                 >
                   <span className="text-red-400">
-                    R{hud.multiplayer.duel.round}/{hud.multiplayer.duel.totalRounds}
+                    R{hud.multiplayer.duel.round} · FT{hud.multiplayer.duel.winTarget}
                   </span>
                   <span className="text-white/25">|</span>
                   <span className="text-red-300 truncate max-w-[78px]">
@@ -799,6 +848,34 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               )}
 
+              {/* Active Emote Celebration Toast (Hey 👋🏻 / Clap 👏 / Salute 🫡 / GG 🔥) */}
+              {hud.activeEmote && (
+                <div
+                  key={hud.activeEmote.seq}
+                  data-testid="hud-active-emote"
+                  className="px-3.5 py-1.5 border bg-stone-950/90 flex items-center gap-2 shadow-xl duel-pop-in"
+                  style={{
+                    borderColor: hud.activeEmote.accentColor,
+                    borderLeftWidth: '4px',
+                  }}
+                >
+                  <span className="text-lg leading-none" aria-hidden="true">
+                    {hud.activeEmote.emoji}
+                  </span>
+                  <div className="flex items-baseline gap-1.5 font-hud-mono text-[11px] uppercase tracking-wider">
+                    <span className="font-bold text-stone-300">
+                      {hud.activeEmote.isSelf ? 'YOU' : hud.activeEmote.senderName}
+                    </span>
+                    <span
+                      className="font-extrabold"
+                      style={{ color: hud.activeEmote.accentColor }}
+                    >
+                      {hud.activeEmote.label}!
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {/* Supply Pickup Toast */}
               {hud.pickupToast && (
                 <div
@@ -822,18 +899,18 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* MULTIPLAYER QUICK TACTICAL CHAT (Mid-Left / Lower-Left, never blocks movement or firing) */}
-          {hud.mode === 'multiplayer' && !editingHud && (
-            <div className="fixed left-2.5 bottom-24 sm:left-4 sm:bottom-24 z-30 flex flex-col items-start gap-1.5 pointer-events-none max-w-[240px]">
-              {hud.multiplayer.chatMessages.length > 0 && (
+          {/* LIVE MULTIPLAYER TYPED CHAT + QUICK EMOTES DOCK (Hey 👋🏻, Clap 👏, Salute 🫡, GG 🔥) */}
+          {!editingHud && (
+            <div className="fixed left-2.5 bottom-24 sm:left-4 sm:bottom-24 z-30 flex flex-col items-start gap-1.5 pointer-events-none max-w-[268px]">
+              {hud.mode === 'multiplayer' && hud.multiplayer.chatMessages.length > 0 && (
                 <div
                   data-testid="hud-mp-chat-feed"
                   className="flex flex-col gap-1 w-full pointer-events-none"
                 >
-                  {hud.multiplayer.chatMessages.slice(-4).map((m) => (
+                  {hud.multiplayer.chatMessages.slice(-5).map((m) => (
                     <div
                       key={m.id}
-                      className="px-2 py-1 border border-white/10 bg-stone-950/78 font-hud-mono text-[10px] leading-tight text-stone-100 shadow"
+                      className="px-2 py-1 border border-white/10 bg-stone-950/82 font-hud-mono text-[10px] leading-tight text-stone-100 shadow break-words"
                     >
                       <span
                         className={
@@ -850,60 +927,187 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               )}
 
-              {chatOpen && (
+              {emoteOpen && (
                 <div
-                  data-testid="hud-quick-chat-menu"
-                  className="pointer-events-auto p-1.5 border border-amber-400/55 bg-stone-950/94 flex flex-col gap-1 shadow-xl w-[190px]"
+                  data-testid="hud-emote-menu"
+                  className="pointer-events-auto p-1.5 border border-amber-400/60 bg-stone-950/94 shadow-xl w-[220px]"
                 >
-                  {QUICK_CHAT_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      tabIndex={-1}
-                      onPointerDown={(e) =>
-                        fireHudTap(
-                          `chat_${preset}`,
-                          () => {
-                            onSendChat(preset);
-                            setChatOpen(false);
-                          },
-                          e,
-                          true,
-                        )
-                      }
-                      onClick={(e) =>
-                        fireHudTap(
-                          `chat_${preset}`,
-                          () => {
-                            onSendChat(preset);
-                            setChatOpen(false);
-                          },
-                          e,
-                          false,
-                        )
-                      }
-                      className="text-left px-2 py-1 bg-white/5 hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/60 font-hud-mono text-[10px] font-bold text-stone-100"
-                    >
-                      {preset}
-                    </button>
-                  ))}
+                  <div className="font-hud-mono text-[9px] uppercase tracking-wider text-amber-300 px-1 pb-1">
+                    Emotes · Express
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {EMOTE_PRESETS.map((em) => (
+                      <button
+                        key={em.id}
+                        type="button"
+                        tabIndex={-1}
+                        data-testid={`btn-hud-emote-${em.id}`}
+                        onPointerDown={(e) =>
+                          fireHudTap(
+                            `emote_${em.id}`,
+                            () => {
+                              onTriggerEmote(em.id);
+                              setEmoteOpen(false);
+                            },
+                            e,
+                            true,
+                          )
+                        }
+                        onClick={(e) =>
+                          fireHudTap(
+                            `emote_${em.id}`,
+                            () => {
+                              onTriggerEmote(em.id);
+                              setEmoteOpen(false);
+                            },
+                            e,
+                            false,
+                          )
+                        }
+                        className="flex items-center gap-1.5 px-2 py-1.5 bg-white/5 hover:bg-amber-500/20 border border-white/12 hover:border-amber-400/70 font-hud-mono text-[10px] font-bold text-stone-100 transition-colors"
+                      >
+                        <span className="text-sm leading-none" aria-hidden="true">
+                          {em.emoji}
+                        </span>
+                        <span className="truncate">{em.name}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
-              <button
-                type="button"
-                tabIndex={-1}
-                data-testid="btn-toggle-quick-chat"
-                onPointerDown={(e) =>
-                  fireHudTap('toggle_chat', () => setChatOpen((v) => !v), e, true)
-                }
-                onClick={(e) =>
-                  fireHudTap('toggle_chat', () => setChatOpen((v) => !v), e, false)
-                }
-                className="pointer-events-auto px-2.5 py-1 rounded-full border border-white/30 bg-stone-950/75 hover:border-amber-400 font-hud-mono text-[10px] font-bold uppercase tracking-wider text-stone-100"
-              >
-                {chatOpen ? 'Close Chat' : 'Quick Chat'}
-              </button>
+              {hud.mode === 'multiplayer' && chatOpen && (
+                <div
+                  data-testid="hud-quick-chat-menu"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="pointer-events-auto p-2 border border-amber-400/60 bg-stone-950/95 flex flex-col gap-1.5 shadow-2xl w-[252px]"
+                >
+                  {/* 1-Tap Quick Tactical Chips */}
+                  <div className="grid grid-cols-2 gap-1">
+                    {QUICK_CHAT_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        tabIndex={-1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSendChat(preset);
+                          setChatOpen(false);
+                        }}
+                        className="text-left px-1.5 py-1 bg-white/5 hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/60 font-hud-mono text-[9px] font-bold text-stone-100 truncate"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Live Custom Message Composer */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const trimmed = chatDraft.trim();
+                      if (!trimmed) return;
+                      onSendChat(trimmed);
+                      setChatDraft('');
+                      setChatOpen(false);
+                    }}
+                    className="flex items-center gap-1 pt-1 border-t border-white/10"
+                  >
+                    <input
+                      ref={chatInputRef}
+                      type="text"
+                      data-testid="input-mp-chat"
+                      aria-label="Type multiplayer message"
+                      maxLength={MAX_CHAT_MESSAGE_LENGTH}
+                      value={chatDraft}
+                      onChange={(e) => setChatDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.code === 'Escape') {
+                          e.preventDefault();
+                          setChatOpen(false);
+                        }
+                      }}
+                      placeholder="Type message..."
+                      className="flex-1 min-w-0 px-2 py-1.5 bg-stone-900 border border-white/20 focus:border-amber-400 focus:outline-none font-hud-mono text-[11px] text-white placeholder:text-stone-400"
+                    />
+                    <button
+                      type="submit"
+                      data-testid="btn-mp-chat-send"
+                      className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-400 text-stone-950 font-display text-[10px] font-extrabold uppercase tracking-wider shrink-0"
+                    >
+                      Send
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5 pointer-events-auto">
+                {hud.mode === 'multiplayer' && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-testid="btn-toggle-quick-chat"
+                    onPointerDown={(e) =>
+                      fireHudTap(
+                        'toggle_chat',
+                        () => {
+                          setEmoteOpen(false);
+                          setChatOpen((v) => !v);
+                        },
+                        e,
+                        true,
+                      )
+                    }
+                    onClick={(e) =>
+                      fireHudTap(
+                        'toggle_chat',
+                        () => {
+                          setEmoteOpen(false);
+                          setChatOpen((v) => !v);
+                        },
+                        e,
+                        false,
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-full border border-white/30 bg-stone-950/78 hover:border-amber-400 font-hud-mono text-[10px] font-bold uppercase tracking-wider text-stone-100"
+                  >
+                    {chatOpen ? 'Close Chat' : 'Chat'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-toggle-emotes"
+                  onPointerDown={(e) =>
+                    fireHudTap(
+                      'toggle_emotes',
+                      () => {
+                        setChatOpen(false);
+                        setEmoteOpen((v) => !v);
+                      },
+                      e,
+                      true,
+                    )
+                  }
+                  onClick={(e) =>
+                    fireHudTap(
+                      'toggle_emotes',
+                      () => {
+                        setChatOpen(false);
+                        setEmoteOpen((v) => !v);
+                      },
+                      e,
+                      false,
+                    )
+                  }
+                  className="px-2.5 py-1 rounded-full border border-amber-400/45 bg-stone-950/78 hover:border-amber-300 font-hud-mono text-[10px] font-bold uppercase tracking-wider text-amber-200"
+                >
+                  {emoteOpen ? 'Close' : 'Emotes 👋🏻'}
+                </button>
+              </div>
             </div>
           )}
 

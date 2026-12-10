@@ -898,7 +898,7 @@ test('hit marker color sanitization and critical headshot sound preset clamping 
   assert.equal(getHeadshotSoundPreset('crunch').label, 'Heavy Crunch');
 });
 
-test('1v1 5-round Red Cage clamps players inside spawn cages until open and scores rounds cleanly', async () => {
+test('1v1 First-to-5 Red Cage clamps players inside cages, continues at 3:1 -> 4:1, ends only at 5 wins, and locks Lobby mid-match', async () => {
   const {
     DUEL_BLUE_SPAWN,
     DUEL_CAGE_HALF_SIZE,
@@ -907,10 +907,11 @@ test('1v1 5-round Red Cage clamps players inside spawn cages until open and scor
     DUEL_WIN_TARGET,
     clampPlayerInsideRedCage,
     evaluateDuelRoundOutcome,
+    isDuelExitLocked,
   } = await import('./fpsRules');
 
-  assert.equal(DUEL_TOTAL_ROUNDS, 5);
-  assert.equal(DUEL_WIN_TARGET, 3);
+  assert.equal(DUEL_WIN_TARGET, 5);
+  assert.equal(DUEL_TOTAL_ROUNDS, 9);
 
   // Red player trying to sprint outside the Red Cage gets clamped inside the laser perimeter
   const clampedRed = clampPlayerInsideRedCage(15, 0, 'red', 0.45);
@@ -938,20 +939,55 @@ test('1v1 5-round Red Cage clamps players inside spawn cages until open and scor
   assert.equal(r1.nextBlueScore, 0);
   assert.equal(r1.isMatchOver, false);
   assert.equal(r1.matchWinnerTeam, null);
+  assert.equal(r1.nextRound, 2);
 
-  // Round 4: Red leads 2-1 and wins Round 4 -> 3-1 Victory!
-  const r4 = evaluateDuelRoundOutcome({ redScore: 2, blueScore: 1, winnerTeam: 'red', currentRound: 4 });
-  assert.equal(r4.nextRedScore, 3);
-  assert.equal(r4.nextBlueScore, 1);
-  assert.equal(r4.isMatchOver, true);
-  assert.equal(r4.matchWinnerTeam, 'red');
+  // Round 5: Score is 3-1 and Red wins -> becomes 4-1 and MUST continue directly to Round 6 (no early Lobby/Rematch!)
+  const r5 = evaluateDuelRoundOutcome({ redScore: 3, blueScore: 1, winnerTeam: 'red', currentRound: 5 });
+  assert.equal(r5.nextRedScore, 4);
+  assert.equal(r5.nextBlueScore, 1);
+  assert.equal(r5.isMatchOver, false);
+  assert.equal(r5.matchWinnerTeam, null);
+  assert.equal(r5.nextRound, 6);
 
-  // Round 5 decider: 2-2 -> Blue kills Red -> 2-3 Blue Victory!
-  const r5 = evaluateDuelRoundOutcome({ redScore: 2, blueScore: 2, winnerTeam: 'blue', currentRound: 5 });
-  assert.equal(r5.nextRedScore, 2);
-  assert.equal(r5.nextBlueScore, 3);
-  assert.equal(r5.isMatchOver, true);
-  assert.equal(r5.matchWinnerTeam, 'blue');
+  // Round 6: Score is 4-1 and Red wins -> 5-1 Match Complete! Now Rematch & Lobby appear.
+  const r6 = evaluateDuelRoundOutcome({ redScore: 4, blueScore: 1, winnerTeam: 'red', currentRound: 6 });
+  assert.equal(r6.nextRedScore, 5);
+  assert.equal(r6.nextBlueScore, 1);
+  assert.equal(r6.isMatchOver, true);
+  assert.equal(r6.matchWinnerTeam, 'red');
+
+  // Round 9 decider: 4-4 -> Blue kills Red -> 4-5 Blue Victory!
+  const r9 = evaluateDuelRoundOutcome({ redScore: 4, blueScore: 4, winnerTeam: 'blue', currentRound: 9 });
+  assert.equal(r9.nextRedScore, 4);
+  assert.equal(r9.nextBlueScore, 5);
+  assert.equal(r9.isMatchOver, true);
+  assert.equal(r9.matchWinnerTeam, 'blue');
+
+  // Lobby exit lock: locked during active 1v1 rounds, unlocked on match_end or waiting or TDM/Solo
+  assert.equal(
+    isDuelExitLocked({ mode: 'multiplayer', roomType: 'duel_1v1', duelActive: true, duelPhase: 'cage_countdown' }),
+    true,
+  );
+  assert.equal(
+    isDuelExitLocked({ mode: 'multiplayer', roomType: 'duel_1v1', duelActive: true, duelPhase: 'fighting' }),
+    true,
+  );
+  assert.equal(
+    isDuelExitLocked({ mode: 'multiplayer', roomType: 'duel_1v1', duelActive: true, duelPhase: 'round_end' }),
+    true,
+  );
+  assert.equal(
+    isDuelExitLocked({ mode: 'multiplayer', roomType: 'duel_1v1', duelActive: true, duelPhase: 'match_end' }),
+    false,
+  );
+  assert.equal(
+    isDuelExitLocked({ mode: 'multiplayer', roomType: 'duel_1v1', duelActive: true, duelPhase: 'waiting' }),
+    false,
+  );
+  assert.equal(
+    isDuelExitLocked({ mode: 'multiplayer', roomType: 'tdm', duelActive: false, duelPhase: 'fighting' }),
+    false,
+  );
 });
 
 test('per-button HUD editor customizes individual Fire/Aim position, size & opacity and pauses only offline games', async () => {
@@ -1069,6 +1105,77 @@ test('TDM victory target, match XP rank badge promotion, and celebratory particl
   assert.notEqual(particles[0].y, initialY);
   assert.ok(particles.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.alpha >= 0 && p.alpha <= 1));
 });
+
+test('volumetric atmosphere presets, Clap & Hey emotes, typed chat sanitizer, and online Quick Match pairing', async () => {
+  const {
+    computeAtmosphereConfig,
+    EMOTE_PRESETS,
+    sanitizeEmoteId,
+    getEmotePreset,
+    sanitizeChatMessage,
+    resolveQuickMatchPairing,
+  } = await import('./fpsRules');
+
+  // Dynamic volumetric fog intensifies cleanly for Zombie waves and scales by graphics quality
+  const tdmAtmo = computeAtmosphereConfig({ mode: 'tdm', graphicsMode: 'ultra' });
+  const zW1 = computeAtmosphereConfig({ mode: 'zombie', wave: 1, graphicsMode: 'ultra' });
+  const zW5 = computeAtmosphereConfig({ mode: 'zombie', wave: 5, graphicsMode: 'ultra' });
+  const zLow = computeAtmosphereConfig({ mode: 'zombie', wave: 5, graphicsMode: 'low' });
+  assert.ok(zW1.baseFogDensity > tdmAtmo.baseFogDensity);
+  assert.ok(zW5.baseFogDensity > zW1.baseFogDensity);
+  assert.ok(zW5.sunbeamOpacity > zLow.sunbeamOpacity);
+
+  // Emotes include Clap and Hey with safe sanitization
+  assert.ok(EMOTE_PRESETS.some((e) => e.id === 'clap' && e.emoji.includes('👏')));
+  assert.ok(EMOTE_PRESETS.some((e) => e.id === 'hey' && e.emoji.includes('👋')));
+  assert.equal(sanitizeEmoteId('clap'), 'clap');
+  assert.equal(sanitizeEmoteId('hey'), 'hey');
+  assert.equal(sanitizeEmoteId('unknown_dance'), null);
+  assert.equal(getEmotePreset('hey').name, 'Hey');
+
+  // Typed multiplayer chat preserves emojis, strips HTML brackets, trims & caps at 80 chars
+  assert.equal(sanitizeChatMessage('  Hey team 👋🏻   <script>go!</script> '), 'Hey team 👋🏻 scriptgo!/script');
+  assert.equal(sanitizeChatMessage('   '), '');
+  assert.equal(sanitizeChatMessage('a'.repeat(120)).length, 80);
+
+  // Online Quick Match: 1 player waits, 2nd player triggers instant shared-room pairing!
+  const waitRes = resolveQuickMatchPairing({
+    mode: 'tdm',
+    queue: [{ userId: 'u1', name: 'OM', mode: 'tdm', enqueuedAt: 1000 }],
+    openRooms: [],
+  });
+  assert.deepEqual(waitRes, { kind: 'waiting', mode: 'tdm', queueCount: 1 });
+
+  const pairedRes = resolveQuickMatchPairing({
+    mode: 'tdm',
+    queue: [
+      { userId: 'u1', name: 'OM', mode: 'tdm', enqueuedAt: 1000 },
+      { userId: 'u2', name: 'RAJ', mode: 'tdm', enqueuedAt: 1200 },
+    ],
+    openRooms: [],
+  });
+  assert.deepEqual(pairedRes, {
+    kind: 'create_matched_room',
+    mode: 'tdm',
+    matchedUserIds: ['u1', 'u2'],
+  });
+
+  // If a live open Quick Match TDM room already has 1 player, the new searcher joins THAT room directly
+  const joinLiveRes = resolveQuickMatchPairing({
+    mode: 'tdm',
+    queue: [{ userId: 'u3', name: 'VIKRAM', mode: 'tdm', enqueuedAt: 2000 }],
+    openRooms: [
+      { roomCode: 'QM-4821', mode: 'tdm', playerCount: 1, maxPlayers: 12, isMatchOver: false },
+    ],
+  });
+  assert.deepEqual(joinLiveRes, {
+    kind: 'join_existing',
+    roomCode: 'QM-4821',
+    mode: 'tdm',
+    matchedUserIds: ['u3'],
+  });
+});
+
 
 
 

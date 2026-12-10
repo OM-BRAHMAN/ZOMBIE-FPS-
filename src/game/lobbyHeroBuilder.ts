@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import {
+  getEmotePreset,
   getLobbyCharacterPreset,
   getOutfitPreset,
+  type EmoteId,
   type LobbyCharacterId,
   type OutfitId,
   type WeaponId,
@@ -69,6 +71,9 @@ export interface LobbyHeroRig {
   loadingPromises: Partial<Record<LobbyCharacterId, Promise<LoadedCharacterSlot | null>>>;
   currentYaw: number;
   targetYaw: number;
+  activeEmote: EmoteId | null;
+  emoteTimer: number;
+  emoteDuration: number;
 }
 
 function captureBoneHandle(bone: THREE.Bone): BoneHandle {
@@ -443,6 +448,9 @@ export function createLobbyHeroRig(
     loadingPromises: {},
     currentYaw: 0.12,
     targetYaw: 0.12,
+    activeEmote: null,
+    emoteTimer: 0,
+    emoteDuration: 0,
   };
 }
 
@@ -744,6 +752,95 @@ function applyCharacterIdlePose(
   applyBoneListRotation(bones.rightForeArms, elbowBend - 0.02, 0, 0.03);
 }
 
+function applyCharacterEmotePose(
+  characterId: LobbyCharacterId,
+  bones: CharacterPoseBones,
+  armDropRad: number,
+  emoteId: EmoteId,
+  emoteElapsed: number,
+  emoteDuration: number,
+): void {
+  const progress = Math.max(0, Math.min(1, emoteElapsed / Math.max(0.1, emoteDuration)));
+  // Smooth ease-in / ease-out envelope so emote blends effortlessly out of idle
+  const env = Math.sin(Math.min(1, progress * 5) * (Math.PI / 2)) *
+    Math.sin(Math.min(1, (1 - progress) * 4.5) * (Math.PI / 2));
+
+  const legSpread = characterId === 'diesel_fbx' ? 0.014 : 0.055;
+  const legYaw = characterId === 'diesel_fbx' ? 0.025 : 0.07;
+  applyBoneListRotation(bones.leftLegs, -0.015, legYaw, legSpread);
+  applyBoneListRotation(bones.rightLegs, 0.015, -legYaw, -legSpread);
+
+  if (emoteId === 'hey') {
+    // Raise right arm high and wave side-to-side with friendly head tilt!
+    const wave = Math.sin(emoteElapsed * 10.5) * 0.42 * env;
+    applyBoneListRotation(bones.spines, 0.02 * env, -0.06 * env, 0.04 * env);
+    applyBoneListRotation(bones.chests, 0.03 * env, -0.08 * env, 0.04 * env);
+    applyBoneListRotation(bones.necks, -0.03 * env, 0.08 * env, -0.05 * env);
+    applyBoneListRotation(bones.heads, -0.04 * env, 0.1 * env + wave * 0.14, -0.08 * env);
+
+    // Left arm relaxed at side
+    applyBoneListRotation(bones.leftArms, -0.04, 0.04, -armDropRad);
+    applyBoneListRotation(bones.leftForeArms, -0.18, 0, -0.03);
+
+    // Right arm raised up waving 👋🏻
+    applyBoneListRotation(bones.rightArms, -0.45 * env, -0.12 * env, armDropRad - 1.95 * env + wave * 0.35);
+    applyBoneListRotation(bones.rightForeArms, -0.65 * env, 0.25 * env, -0.45 * env + wave);
+    return;
+  }
+
+  if (emoteId === 'clap') {
+    // Bring both arms forward in front of chest and clap rhythmically 👏
+    const clapBeat = Math.abs(Math.sin(emoteElapsed * Math.PI * 3.8));
+    const clapOpen = clapBeat * 0.34 * env;
+    const bounce = Math.sin(emoteElapsed * Math.PI * 7.6) * 0.025 * env;
+
+    applyBoneListRotation(bones.spines, 0.05 * env + bounce, 0, 0);
+    applyBoneListRotation(bones.chests, 0.05 * env, 0, 0);
+    applyBoneListRotation(bones.necks, 0.02 * env, 0, 0);
+    applyBoneListRotation(bones.heads, 0.04 * env + bounce * 1.4, Math.sin(emoteElapsed * 4.5) * 0.08 * env, 0);
+
+    applyBoneListRotation(bones.leftArms, -0.82 * env, 0.45 * env - clapOpen, -armDropRad * (1 - 0.55 * env));
+    applyBoneListRotation(bones.leftForeArms, -1.05 * env, 0.55 * env - clapOpen * 0.8, 0.12 * env);
+
+    applyBoneListRotation(bones.rightArms, -0.82 * env, -0.45 * env + clapOpen, armDropRad * (1 - 0.55 * env));
+    applyBoneListRotation(bones.rightForeArms, -1.05 * env, -0.55 * env + clapOpen * 0.8, -0.12 * env);
+    return;
+  }
+
+  if (emoteId === 'salute') {
+    // Crisp tactical brow salute 🫡
+    applyBoneListRotation(bones.spines, -0.04 * env, 0, 0);
+    applyBoneListRotation(bones.chests, -0.04 * env, 0, 0);
+    applyBoneListRotation(bones.necks, -0.02 * env, 0, 0);
+    applyBoneListRotation(bones.heads, -0.03 * env, 0, 0);
+
+    applyBoneListRotation(bones.leftArms, 0.02, 0.02, -armDropRad);
+    applyBoneListRotation(bones.leftForeArms, -0.1, 0, 0);
+
+    applyBoneListRotation(bones.rightArms, -0.68 * env, -0.32 * env, armDropRad - 1.65 * env);
+    applyBoneListRotation(bones.rightForeArms, -1.55 * env, -0.4 * env, -0.35 * env);
+    return;
+  }
+
+  // GG victory fist pump 🔥
+  const pump = Math.sin(emoteElapsed * 8.5) * 0.22 * env;
+  applyBoneListRotation(bones.spines, -0.05 * env, -0.06 * env, 0);
+  applyBoneListRotation(bones.chests, -0.05 * env, -0.06 * env, 0);
+  applyBoneListRotation(bones.necks, -0.04 * env, 0, 0);
+  applyBoneListRotation(bones.heads, -0.06 * env, 0, 0);
+  applyBoneListRotation(bones.leftArms, -0.35 * env, 0.15 * env, -armDropRad + 0.35 * env);
+  applyBoneListRotation(bones.leftForeArms, -0.7 * env, 0, 0);
+  applyBoneListRotation(bones.rightArms, -0.55 * env + pump, -0.1 * env, armDropRad - 2.1 * env);
+  applyBoneListRotation(bones.rightForeArms, -0.45 * env - pump * 1.2, 0, 0);
+}
+
+export function triggerLobbyHeroEmote(rig: LobbyHeroRig, emoteId: EmoteId): void {
+  const preset = getEmotePreset(emoteId);
+  rig.activeEmote = preset.id;
+  rig.emoteDuration = preset.durationSec;
+  rig.emoteTimer = preset.durationSec;
+}
+
 function applySlotOutfitTint(slot: LoadedCharacterSlot, outfitId: OutfitId): void {
   const preset = getOutfitPreset(outfitId);
   for (const mat of slot.tintableMaterials) {
@@ -904,19 +1001,40 @@ export function applyLobbyHeroWeapon(rig: LobbyHeroRig, weaponId: WeaponId): voi
 }
 
 export function animateLobbyHeroRig(rig: LobbyHeroRig, elapsedSec: number, dt: number): void {
-  const damp = 1 - Math.exp(-10 * Math.min(dt, 0.05));
+  const clampedDt = Math.min(dt, 0.05);
+  const damp = 1 - Math.exp(-10 * clampedDt);
   rig.currentYaw += (rig.targetYaw - rig.currentYaw) * damp;
   rig.turntable.rotation.y = rig.currentYaw;
 
+  if (rig.activeEmote && rig.emoteTimer > 0) {
+    rig.emoteTimer = Math.max(0, rig.emoteTimer - clampedDt);
+    if (rig.emoteTimer <= 0) {
+      rig.activeEmote = null;
+    }
+  }
+
   const activeSlot = rig.loadedCharacters[rig.activeCharacterId];
   if (activeSlot && activeSlot.wrapper.visible) {
-    applyCharacterIdlePose(activeSlot.id, activeSlot.bones, activeSlot.armDropRad, elapsedSec);
+    if (rig.activeEmote) {
+      const emoteElapsed = rig.emoteDuration - rig.emoteTimer;
+      applyCharacterEmotePose(
+        activeSlot.id,
+        activeSlot.bones,
+        activeSlot.armDropRad,
+        rig.activeEmote,
+        emoteElapsed,
+        rig.emoteDuration,
+      );
+    } else {
+      applyCharacterIdlePose(activeSlot.id, activeSlot.bones, activeSlot.armDropRad, elapsedSec);
+    }
     return;
   }
 
-  // Fallback breathing animation while model streams
+  // Fallback breathing / emote animation while model streams
   const breath = Math.sin(elapsedSec * 2.1);
-  rig.upperBody.position.y = PEDESTAL_DECK_Y + 0.96 + breath * 0.01;
-  rig.gunMount.position.y = 0.255 + breath * 0.006;
-  rig.headGroup.rotation.y = Math.sin(elapsedSec * 0.65) * 0.12;
+  const emoteBoost = rig.activeEmote ? Math.sin(elapsedSec * 12) * 0.045 : 0;
+  rig.upperBody.position.y = PEDESTAL_DECK_Y + 0.96 + breath * 0.01 + Math.abs(emoteBoost) * 0.5;
+  rig.gunMount.position.y = 0.255 + breath * 0.006 + emoteBoost;
+  rig.headGroup.rotation.y = Math.sin(elapsedSec * 0.65) * 0.12 + emoteBoost * 3.5;
 }

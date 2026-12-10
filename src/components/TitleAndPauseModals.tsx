@@ -7,6 +7,7 @@ import {
   GRAPHICS_MODES,
   HEADSHOT_SOUND_PRESETS,
   HIT_MARKER_COLORS,
+  isDuelExitLocked,
   type AudioMixSettings,
   type GraphicsModeId,
   type HeadshotSoundId,
@@ -994,40 +995,72 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
           </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 pt-2.5 mt-2.5 border-t border-white/10 shrink-0">
-            <button
-              type="button"
-              data-testid="btn-pause-resume"
-              onClick={onResume}
-              className="tactical-btn min-h-[40px] bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-bold tracking-wider uppercase text-xs transition-colors"
-            >
-              Resume
-            </button>
-            {hud.mode === 'multiplayer' ? (
-              <button
-                type="button"
-                onClick={onLeaveMultiplayer}
-                className="tactical-btn min-h-[40px] bg-red-900/80 hover:bg-red-800/90 text-red-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
-              >
-                Leave Room
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onResetSession}
-                className="tactical-btn min-h-[40px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
-              >
-                Restart
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={hud.mode === 'multiplayer' ? onLeaveMultiplayer : onReturnTitle}
-              className="tactical-btn min-h-[40px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
-            >
-              Lobby
-            </button>
-          </div>
+          {(() => {
+            const duelExitLocked = isDuelExitLocked({
+              mode: hud.mode,
+              roomType: hud.multiplayer.roomType,
+              duelActive: hud.multiplayer.duel.active,
+              duelPhase: hud.multiplayer.duel.phase,
+            });
+            if (duelExitLocked) {
+              return (
+                <div className="pt-2.5 mt-2.5 border-t border-white/10 shrink-0 space-y-1.5">
+                  <button
+                    type="button"
+                    data-testid="btn-pause-resume"
+                    onClick={onResume}
+                    className="tactical-btn w-full min-h-[40px] bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-bold tracking-wider uppercase text-xs transition-colors"
+                  >
+                    Resume 1v1 Match
+                  </button>
+                  <div
+                    data-testid="duel-lobby-locked-note"
+                    className="text-center font-hud-mono text-[10px] uppercase tracking-wider text-amber-300/85"
+                  >
+                    First to {hud.multiplayer.duel.winTarget} Wins · Rematch &amp; Lobby unlock after match ends
+                  </div>
+                </div>
+              );
+            }
+            return (
+              <div className="grid grid-cols-3 gap-2 pt-2.5 mt-2.5 border-t border-white/10 shrink-0">
+                <button
+                  type="button"
+                  data-testid="btn-pause-resume"
+                  onClick={onResume}
+                  className="tactical-btn min-h-[40px] bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-bold tracking-wider uppercase text-xs transition-colors"
+                >
+                  Resume
+                </button>
+                {hud.mode === 'multiplayer' ? (
+                  <button
+                    type="button"
+                    data-testid="btn-pause-leave-room"
+                    onClick={onLeaveMultiplayer}
+                    className="tactical-btn min-h-[40px] bg-red-900/80 hover:bg-red-800/90 text-red-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
+                  >
+                    Leave Room
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onResetSession}
+                    className="tactical-btn min-h-[40px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
+                  >
+                    Restart
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="btn-pause-lobby"
+                  onClick={hud.mode === 'multiplayer' ? onLeaveMultiplayer : onReturnTitle}
+                  className="tactical-btn min-h-[40px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
+                >
+                  Lobby
+                </button>
+              </div>
+            );
+          })()}
         </div>
       </div>
     );

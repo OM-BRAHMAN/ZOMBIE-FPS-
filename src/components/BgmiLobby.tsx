@@ -1,16 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   computeRankTier,
+  EMOTE_PRESETS,
   LOBBY_CHARACTERS,
   OUTFIT_PRESETS,
   sanitizePlayerName,
   WEAPON_CONFIGS,
   type CareerProfile,
+  type EmoteId,
   type LobbyCharacterId,
   type LobbyModeId,
   type OutfitId,
+  type QuickMatchMode,
   type WeaponId,
 } from '../game/fpsRules';
+import type { ActiveEmoteHud } from '../game/fpsEngine';
 import modeThumbTdm from '../assets/images/mode_thumb_tdm_1796661143894.jpg';
 import modeThumbZombie from '../assets/images/mode_thumb_zombie_1796661146119.jpg';
 
@@ -23,8 +27,19 @@ interface BgmiLobbyProps {
   accountEmail: string | null;
   socialOnlineCount: number;
   pendingSocialCount: number;
+  activeEmote: ActiveEmoteHud | null;
+  quickMatch: {
+    searching: boolean;
+    mode: QuickMatchMode;
+    queueCount: number;
+    startedAt: number | null;
+  };
   onSelectMode: (mode: LobbyModeId) => void;
   onStartSelectedMode: () => void;
+  onStartQuickMatch: (mode: QuickMatchMode) => void;
+  onCancelQuickMatch: () => void;
+  onDeployQuickMatchNow: (mode: QuickMatchMode) => void;
+  onTriggerEmote: (emoteId: EmoteId) => void;
   onStartQuickDuel1v1: () => void;
   onStartTutorial: () => void;
   onOpenMultiplayerRooms: () => void;
@@ -50,8 +65,14 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
   accountEmail,
   socialOnlineCount,
   pendingSocialCount,
+  activeEmote,
+  quickMatch,
   onSelectMode,
   onStartSelectedMode,
+  onStartQuickMatch,
+  onCancelQuickMatch,
+  onDeployQuickMatchNow,
+  onTriggerEmote,
   onStartQuickDuel1v1,
   onStartTutorial,
   onOpenMultiplayerRooms,
@@ -69,10 +90,24 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
   const [inventoryTab, setInventoryTab] = useState<'characters' | 'weapons' | 'outfits'>('characters');
   const [callsignDraft, setCallsignDraft] = useState(career.callsign);
   const [onlinePlayers, setOnlinePlayers] = useState<number>(0);
+  const [qmElapsedSec, setQmElapsedSec] = useState<number>(0);
   const [thumbFailed, setThumbFailed] = useState<{ tdm: boolean; zombie: boolean }>({
     tdm: false,
     zombie: false,
   });
+
+  useEffect(() => {
+    if (!quickMatch.searching || !quickMatch.startedAt) {
+      setQmElapsedSec(0);
+      return;
+    }
+    const update = () => {
+      setQmElapsedSec(Math.max(0, Math.floor((Date.now() - (quickMatch.startedAt ?? Date.now())) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 500);
+    return () => window.clearInterval(timer);
+  }, [quickMatch.searching, quickMatch.startedAt]);
 
   const dragRef = useRef<{ pointerId: number; lastX: number } | null>(null);
   const rank = computeRankTier(career);
@@ -394,22 +429,34 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
           </div>
         </button>
 
-        {/* TRAINING TUTORIAL QUICK BUTTON */}
-        <button
-          type="button"
-          data-testid="btn-start-tutorial"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setDrawer('none');
-            onStartTutorial();
-          }}
-          className="tactical-btn w-full h-[34px] lg:h-[38px] px-3 border border-emerald-400/55 bg-emerald-950/75 hover:bg-emerald-900/85 text-emerald-200 font-display text-xs lg:text-sm font-bold uppercase tracking-[0.14em] transition-colors flex items-center justify-between"
-        >
-          <span>Combat Tutorial</span>
-          <span className="font-hud-mono text-[9px] lg:text-[10px] text-emerald-300">
-            PRACTICE -&gt; W1
-          </span>
-        </button>
+        {/* ONLINE QUICK MATCH + TRAINING TUTORIAL ROW */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            data-testid="btn-lobby-quick-match"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setDrawer('none');
+              onStartQuickMatch('tdm');
+            }}
+            className="tactical-btn h-[34px] lg:h-[38px] px-2 border border-cyan-400/70 bg-cyan-950/85 hover:bg-cyan-900/90 text-cyan-200 font-display text-[11px] lg:text-xs font-extrabold uppercase tracking-[0.1em] transition-colors flex items-center justify-center gap-1 whitespace-nowrap"
+          >
+            <span>Quick Match</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="btn-start-tutorial"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setDrawer('none');
+              onStartTutorial();
+            }}
+            className="tactical-btn h-[34px] lg:h-[38px] px-2 border border-emerald-400/55 bg-emerald-950/75 hover:bg-emerald-900/85 text-emerald-200 font-display text-[11px] lg:text-xs font-bold uppercase tracking-[0.1em] transition-colors flex items-center justify-center whitespace-nowrap"
+          >
+            <span>Tutorial</span>
+          </button>
+        </div>
 
         {/* ICONIC BGMI GOLDEN YELLOW START BUTTON */}
         <button
@@ -521,12 +568,164 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
         </button>
       </div>
 
-      {/* BOTTOM-CENTER HINT + BOTTOM-RIGHT DEADLY WORLD CREST & MADE BY OM BRAHMAN */}
-      <div className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-10 pointer-events-none hidden lg:block">
-        <span className="font-hud-mono text-[10px] uppercase tracking-[0.16em] text-stone-200/85 hud-text-shadow whitespace-nowrap">
-          Drag center to spin operative · Press Enter to Start
-        </span>
-      </div>
+      {/* BOTTOM-CENTER: 3D LOBBY EMOTE BAR (Hey 👋🏻, Clap 👏, Salute 🫡, GG 🔥) */}
+      {drawer === 'none' && !quickMatch.searching && (
+        <div className="fixed bottom-3 lg:bottom-5 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-1.5 pointer-events-none">
+          {activeEmote && (
+            <div
+              key={activeEmote.seq}
+              data-testid="lobby-active-emote"
+              className="px-3 py-1 border bg-stone-950/90 flex items-center gap-1.5 shadow-lg duel-pop-in"
+              style={{ borderColor: activeEmote.accentColor }}
+            >
+              <span className="text-base leading-none" aria-hidden="true">
+                {activeEmote.emoji}
+              </span>
+              <span
+                className="font-hud-mono text-[10px] font-extrabold uppercase tracking-wider"
+                style={{ color: activeEmote.accentColor }}
+              >
+                {activeEmote.label}!
+              </span>
+            </div>
+          )}
+
+          <div
+            data-testid="lobby-emote-bar"
+            className="pointer-events-auto flex items-center gap-1 px-1.5 py-1 border border-white/20 shadow-lg"
+            style={{ backgroundColor: 'rgba(12, 16, 23, 0.86)' }}
+          >
+            {EMOTE_PRESETS.map((em) => (
+              <button
+                key={em.id}
+                type="button"
+                data-testid={`btn-lobby-emote-${em.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  onTriggerEmote(em.id);
+                }}
+                className="px-2 py-1 lg:px-2.5 lg:py-1.5 border border-white/12 hover:border-amber-400/75 bg-white/5 hover:bg-amber-500/20 flex items-center gap-1 font-hud-mono text-[10px] lg:text-[11px] font-bold text-stone-100 transition-colors whitespace-nowrap"
+              >
+                <span className="text-sm leading-none" aria-hidden="true">
+                  {em.emoji}
+                </span>
+                <span className="hidden sm:inline">{em.name}</span>
+              </button>
+            ))}
+          </div>
+
+          <span className="font-hud-mono text-[9px] uppercase tracking-[0.16em] text-stone-200/80 hud-text-shadow whitespace-nowrap hidden lg:block">
+            Drag operative to spin · Tap Emotes to wave or clap
+          </span>
+        </div>
+      )}
+
+      {/* LIVE ONLINE QUICK MATCH MATCHMAKING OVERLAY */}
+      {quickMatch.searching && (
+        <div
+          data-testid="quick-match-overlay"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-auto"
+          style={{ backgroundColor: 'rgba(6, 10, 16, 0.84)' }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick Match Matchmaking"
+            className="w-full max-w-md tactical-panel border p-5 lg:p-6 text-stone-100 shadow-2xl"
+            style={{
+              backgroundColor: 'rgba(13, 18, 27, 0.98)',
+              borderColor: 'rgba(34, 211, 238, 0.6)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-white/10">
+              <div>
+                <div className="font-hud-mono text-[10px] font-bold uppercase tracking-[0.2em] text-cyan-300">
+                  LIVE ONLINE MATCHMAKING
+                </div>
+                <h2 className="font-display text-xl font-extrabold uppercase tracking-wider text-white mt-0.5">
+                  Searching Quick Match
+                </h2>
+              </div>
+              <div
+                data-testid="quick-match-timer"
+                className="px-2.5 py-1 border border-cyan-400/50 bg-cyan-950/60 font-hud-mono text-sm font-black text-cyan-200"
+              >
+                {String(Math.floor(qmElapsedSec / 60)).padStart(2, '0')}:
+                {String(qmElapsedSec % 60).padStart(2, '0')}
+              </div>
+            </div>
+
+            {/* Mode Switcher inside Quick Match Queue */}
+            <div className="grid grid-cols-2 gap-1.5 mb-4">
+              <button
+                type="button"
+                data-testid="btn-qm-mode-tdm"
+                onClick={() => onStartQuickMatch('tdm')}
+                className="py-2 px-2 border font-display text-xs font-extrabold uppercase tracking-wider transition-colors"
+                style={{
+                  backgroundColor:
+                    quickMatch.mode === 'tdm' ? 'rgba(34, 211, 238, 0.2)' : 'rgba(255,255,255,0.03)',
+                  borderColor:
+                    quickMatch.mode === 'tdm' ? '#22d3ee' : 'rgba(255,255,255,0.14)',
+                  color: quickMatch.mode === 'tdm' ? '#a5f3fc' : '#cbd5e1',
+                }}
+              >
+                TDM Warehouse
+              </button>
+              <button
+                type="button"
+                data-testid="btn-qm-mode-duel"
+                onClick={() => onStartQuickMatch('duel_1v1')}
+                className="py-2 px-2 border font-display text-xs font-extrabold uppercase tracking-wider transition-colors"
+                style={{
+                  backgroundColor:
+                    quickMatch.mode === 'duel_1v1' ? 'rgba(248, 113, 113, 0.22)' : 'rgba(255,255,255,0.03)',
+                  borderColor:
+                    quickMatch.mode === 'duel_1v1' ? '#f87171' : 'rgba(255,255,255,0.14)',
+                  color: quickMatch.mode === 'duel_1v1' ? '#fecaca' : '#cbd5e1',
+                }}
+              >
+                1v1 Red Cage
+              </button>
+            </div>
+
+            <div className="p-3.5 border border-white/10 bg-stone-950/75 mb-4 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-full border-2 border-cyan-400/70 border-t-amber-400 animate-spin shrink-0" />
+              <div className="min-w-0">
+                <div
+                  data-testid="quick-match-queue-count"
+                  className="font-hud-mono text-xs font-bold text-white"
+                >
+                  Players in Queue: {Math.max(1, quickMatch.queueCount)} · Online: {Math.max(1, onlinePlayers, socialOnlineCount)}
+                </div>
+                <p className="font-hud-mono text-[10px] text-stone-400 mt-0.5 leading-snug">
+                  When another online player taps Quick Match, both of you deploy straight into the same live arena together.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="btn-quick-match-deploy-now"
+                onClick={() => onDeployQuickMatchNow(quickMatch.mode)}
+                className="tactical-btn min-h-[42px] px-3 bg-amber-500 hover:bg-amber-400 text-stone-950 font-display text-xs font-extrabold uppercase tracking-wider"
+              >
+                Enter Arena Now
+              </button>
+              <button
+                type="button"
+                data-testid="btn-quick-match-cancel"
+                onClick={onCancelQuickMatch}
+                className="tactical-btn min-h-[42px] px-3 bg-stone-800 hover:bg-stone-700 border border-white/15 text-stone-100 font-display text-xs font-bold uppercase tracking-wider"
+              >
+                Cancel Search
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="fixed right-3 bottom-2.5 lg:right-6 lg:bottom-5 z-10 text-right pointer-events-none">
         <div className="font-display text-xs lg:text-base font-bold uppercase tracking-[0.18em] text-white hud-text-shadow leading-none">

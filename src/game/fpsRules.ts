@@ -2597,11 +2597,11 @@ export function clampHitFeedback(
 }
 
 // ============================================================
-// 1v1 5-Round Red Cage Duel Rules & Quick Tactical Chat
+// 1v1 Red Cage Duel Rules (First to 5 Wins) & Quick Tactical Chat
 // ============================================================
 
-export const DUEL_TOTAL_ROUNDS = 5;
-export const DUEL_WIN_TARGET = 3;
+export const DUEL_WIN_TARGET = 5;
+export const DUEL_TOTAL_ROUNDS = DUEL_WIN_TARGET * 2 - 1; // 9 max rounds so First-to-5 never ends in a draw
 export const DUEL_CAGE_SECONDS = 5;
 export const DUEL_CAGE_HALF_SIZE = 2.6;
 
@@ -2668,6 +2668,26 @@ export function clampPlayerInsideRedCage(
     x: Math.max(center.x - margin, Math.min(center.x + margin, x)),
     z: Math.max(center.z - margin, Math.min(center.z + margin, z)),
   };
+}
+
+/**
+ * Lobby / Leave controls stay locked while a 1v1 Red Cage match is actively underway
+ * so neither player sees Rematch/Lobby before someone completes all 5 round wins.
+ */
+export function isDuelExitLocked(params: {
+  mode: 'solo' | 'multiplayer';
+  roomType: 'tdm' | 'duel_1v1';
+  duelActive: boolean;
+  duelPhase: DuelPhase;
+}): boolean {
+  if (params.mode !== 'multiplayer' || params.roomType !== 'duel_1v1' || !params.duelActive) {
+    return false;
+  }
+  return (
+    params.duelPhase === 'cage_countdown' ||
+    params.duelPhase === 'fighting' ||
+    params.duelPhase === 'round_end'
+  );
 }
 
 export function evaluateDuelRoundOutcome(params: {
@@ -3087,5 +3107,270 @@ export function stepCelebrationParticles(
     }
   }
 }
+
+// ============================================================
+// Dynamic Volumetric Fog & Atmospheric Lighting Particles Config
+// ============================================================
+
+export type AtmosphereSceneMode = 'title' | 'tdm' | 'zombie';
+
+export interface AtmosphereConfig {
+  mode: AtmosphereSceneMode;
+  fogColorHex: number;
+  baseFogDensity: number;
+  fogPulseAmp: number;
+  groundMistColorHex: number;
+  groundMistOpacity: number;
+  sunbeamColorHex: number;
+  sunbeamOpacity: number;
+  dustColorHex: number;
+  emberColorHex: number;
+  particleOpacity: number;
+  windSpeed: number;
+}
+
+export function computeAtmosphereConfig(params: {
+  mode: AtmosphereSceneMode;
+  wave?: number;
+  graphicsMode: GraphicsModeId;
+}): AtmosphereConfig {
+  const preset = getGraphicsModePreset(params.graphicsMode);
+  const qualityFactor =
+    preset.id === 'low'
+      ? 0.55
+      : preset.id === 'normal'
+        ? 0.78
+        : preset.id === 'max'
+          ? 0.92
+          : 1.0;
+
+  if (params.mode === 'zombie') {
+    const wave = Math.max(1, Math.floor(params.wave ?? 1));
+    const waveBoost = Math.min(1, (wave - 1) * 0.14);
+    return {
+      mode: 'zombie',
+      fogColorHex: wave >= 4 ? 0x6f7a88 : 0x8ea0b2,
+      baseFogDensity: Number((0.0095 + waveBoost * 0.0055).toFixed(5)),
+      fogPulseAmp: 0.0014,
+      groundMistColorHex: wave >= 4 ? 0xc8a47e : 0xb5c8d8,
+      groundMistOpacity: Number(((0.28 + waveBoost * 0.12) * qualityFactor).toFixed(3)),
+      sunbeamColorHex: wave >= 4 ? 0xffb366 : 0xffdf9e,
+      sunbeamOpacity: Number(((0.22 + waveBoost * 0.06) * qualityFactor).toFixed(3)),
+      dustColorHex: 0xffe4b8,
+      emberColorHex: wave >= 4 ? 0xff5a2b : 0xff9b3d,
+      particleOpacity: Number((0.88 * qualityFactor).toFixed(3)),
+      windSpeed: 0.95 + waveBoost * 0.45,
+    };
+  }
+
+  if (params.mode === 'tdm') {
+    return {
+      mode: 'tdm',
+      fogColorHex: 0xcbd9e8,
+      baseFogDensity: Number(Math.max(0.0055, preset.fogDensity * 2.2).toFixed(5)),
+      fogPulseAmp: 0.0009,
+      groundMistColorHex: 0xe6dfd0,
+      groundMistOpacity: Number((0.22 * qualityFactor).toFixed(3)),
+      sunbeamColorHex: 0xffe9b5,
+      sunbeamOpacity: Number((0.24 * qualityFactor).toFixed(3)),
+      dustColorHex: 0xfff5d6,
+      emberColorHex: 0xffbe55,
+      particleOpacity: Number((0.82 * qualityFactor).toFixed(3)),
+      windSpeed: 0.75,
+    };
+  }
+
+  // Title / 3D BGMI Hero Lobby Showcase
+  return {
+    mode: 'title',
+    fogColorHex: 0xd1dfec,
+    baseFogDensity: 0.0048,
+    fogPulseAmp: 0.0006,
+    groundMistColorHex: 0xeadec6,
+    groundMistOpacity: Number((0.2 * qualityFactor).toFixed(3)),
+    sunbeamColorHex: 0xffe8b0,
+    sunbeamOpacity: Number((0.26 * qualityFactor).toFixed(3)),
+    dustColorHex: 0xfff3cc,
+    emberColorHex: 0xf59e0b,
+    particleOpacity: Number((0.8 * qualityFactor).toFixed(3)),
+    windSpeed: 0.55,
+  };
+}
+
+// ============================================================
+// Player Emotes (Clap 👏, Hey 👋🏻, Salute 🫡, GG 🔥)
+// ============================================================
+
+export type EmoteId = 'hey' | 'clap' | 'salute' | 'gg';
+
+export interface EmotePreset {
+  id: EmoteId;
+  name: string;
+  emoji: string;
+  chatText: string;
+  durationSec: number;
+  accentColor: string;
+}
+
+export const EMOTE_PRESETS: readonly EmotePreset[] = [
+  {
+    id: 'hey',
+    name: 'Hey',
+    emoji: '👋🏻',
+    chatText: 'Hey 👋🏻',
+    durationSec: 2.8,
+    accentColor: '#38bdf8',
+  },
+  {
+    id: 'clap',
+    name: 'Clap',
+    emoji: '👏',
+    chatText: 'Clap 👏',
+    durationSec: 3.0,
+    accentColor: '#facc15',
+  },
+  {
+    id: 'salute',
+    name: 'Salute',
+    emoji: '🫡',
+    chatText: 'Salute 🫡',
+    durationSec: 2.6,
+    accentColor: '#34d399',
+  },
+  {
+    id: 'gg',
+    name: 'GG',
+    emoji: '🔥',
+    chatText: 'GG 🔥',
+    durationSec: 2.6,
+    accentColor: '#f97316',
+  },
+] as const;
+
+export function sanitizeEmoteId(raw: unknown): EmoteId | null {
+  if (raw === 'hey' || raw === 'clap' || raw === 'salute' || raw === 'gg') {
+    return raw;
+  }
+  return null;
+}
+
+export function getEmotePreset(id: EmoteId): EmotePreset {
+  return EMOTE_PRESETS.find((e) => e.id === id) ?? EMOTE_PRESETS[0];
+}
+
+// ============================================================
+// Live Multiplayer Typed Chat Sanitizer
+// ============================================================
+
+export const MAX_CHAT_MESSAGE_LENGTH = 80;
+
+export function sanitizeChatMessage(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[<>]/g, '')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_CHAT_MESSAGE_LENGTH);
+}
+
+// ============================================================
+// Online Quick Match Matchmaking Queue Resolver
+// ============================================================
+
+export type QuickMatchMode = 'tdm' | 'duel_1v1';
+
+export interface QuickMatchQueueEntry {
+  userId: string;
+  name: string;
+  mode: QuickMatchMode;
+  enqueuedAt: number;
+}
+
+export interface QuickMatchOpenRoom {
+  roomCode: string;
+  mode: QuickMatchMode;
+  playerCount: number;
+  maxPlayers: number;
+  isMatchOver: boolean;
+}
+
+export type QuickMatchResolution =
+  | {
+      kind: 'join_existing';
+      roomCode: string;
+      mode: QuickMatchMode;
+      matchedUserIds: string[];
+    }
+  | {
+      kind: 'create_matched_room';
+      mode: QuickMatchMode;
+      matchedUserIds: string[];
+    }
+  | {
+      kind: 'waiting';
+      mode: QuickMatchMode;
+      queueCount: number;
+    };
+
+/**
+ * Resolves online Quick Match pairing deterministically:
+ * 1) If an open live Quick Match TDM room has an online player waiting/fighting (< maxPlayers),
+ *    immediately route the queued player(s) into that live game so everyone plays together.
+ * 2) Otherwise, as soon as 2+ online players are searching Quick Match in the same mode,
+ *    pair them into one shared match room!
+ */
+export function resolveQuickMatchPairing(params: {
+  mode: QuickMatchMode;
+  queue: readonly QuickMatchQueueEntry[];
+  openRooms: readonly QuickMatchOpenRoom[];
+}): QuickMatchResolution {
+  const modeQueue = params.queue.filter((q) => q.mode === params.mode);
+  if (modeQueue.length === 0) {
+    return { kind: 'waiting', mode: params.mode, queueCount: 0 };
+  }
+
+  // Prefer filling an existing active Quick Match room that already has online player(s)
+  const joinableRoom = params.openRooms
+    .filter(
+      (r) =>
+        r.mode === params.mode &&
+        !r.isMatchOver &&
+        r.playerCount >= 1 &&
+        r.playerCount < r.maxPlayers,
+    )
+    .sort((a, b) => b.playerCount - a.playerCount)[0];
+
+  if (joinableRoom) {
+    const slotsAvailable = joinableRoom.maxPlayers - joinableRoom.playerCount;
+    const picked = modeQueue.slice(0, slotsAvailable).map((q) => q.userId);
+    if (picked.length > 0) {
+      return {
+        kind: 'join_existing',
+        roomCode: joinableRoom.roomCode,
+        mode: params.mode,
+        matchedUserIds: picked,
+      };
+    }
+  }
+
+  // Pair 2+ searching online players into ONE shared match room immediately
+  const minPlayers = 2;
+  const maxBatch = params.mode === 'duel_1v1' ? 2 : 12;
+  if (modeQueue.length >= minPlayers) {
+    return {
+      kind: 'create_matched_room',
+      mode: params.mode,
+      matchedUserIds: modeQueue.slice(0, maxBatch).map((q) => q.userId),
+    };
+  }
+
+  return {
+    kind: 'waiting',
+    mode: params.mode,
+    queueCount: modeQueue.length,
+  };
+}
+
 
 

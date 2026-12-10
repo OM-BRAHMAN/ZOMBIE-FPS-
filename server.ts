@@ -14,6 +14,14 @@ type CharacterId = 'soldier_glb' | 'diesel_fbx';
 type OutfitId = 'urban_ops' | 'desert_storm' | 'crimson_guard' | 'cobalt_strike';
 type RoomType = 'tdm' | 'duel_1v1';
 type DuelPhase = 'waiting' | 'cage_countdown' | 'fighting' | 'round_end' | 'match_end';
+type EmoteId = 'hey' | 'clap' | 'salute' | 'gg';
+
+interface QuickMatchQueueEntry {
+  userId: string;
+  name: string;
+  mode: RoomType;
+  enqueuedAt: number;
+}
 
 interface ServerPlayer {
   id: string;
@@ -38,6 +46,7 @@ interface ServerPlayer {
   lastGrenadeAt: number;
   lastHealAt: number;
   lastChatAt: number;
+  lastEmoteAt: number;
   msgCount: number;
   msgWindowStart: number;
   isAlivePing: boolean;
@@ -61,6 +70,7 @@ interface DuelRoomMeta {
 interface RoomState {
   code: string;
   roomType: RoomType;
+  isQuickMatch: boolean;
   players: Map<string, ServerPlayer>;
   redScore: number;
   blueScore: number;
@@ -91,10 +101,10 @@ const ARENA_LIMIT_Z = 39.4;
 const GRENADE_BLAST_RADIUS = 8.5;
 const GRENADE_MAX_DAMAGE = 170;
 const RESPAWN_DELAY_MS = 3000;
-const DUEL_TOTAL_ROUNDS = 5;
-const DUEL_WIN_TARGET = 3;
+const DUEL_WIN_TARGET = 5;
+const DUEL_TOTAL_ROUNDS = DUEL_WIN_TARGET * 2 - 1; // 9 max rounds (First to 5 Wins)
 const DUEL_CAGE_SECONDS = 5;
-const DUEL_ROUND_BREAK_MS = 3600;
+const DUEL_ROUND_BREAK_MS = 3200;
 const TDM_WIN_TARGET = 20;
 
 const WEAPON_MAX_DAMAGE: Record<WeaponId, number> = {
@@ -123,6 +133,7 @@ const BLUE_SPAWNS: ReadonlyArray<readonly [number, number]> = [
 
 const rooms = new Map<string, RoomState>();
 const socialUsers = new Map<string, SocialUser>();
+const quickMatchQueue = new Map<string, QuickMatchQueueEntry>();
 
 function sanitizeName(raw: unknown): string {
   if (typeof raw !== 'string') return 'Operative';
@@ -167,6 +178,25 @@ function sanitizeUserId(raw: unknown): string {
   if (typeof raw !== 'string') return `u_${crypto.randomBytes(5).toString('hex')}`;
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
   return cleaned.length >= 3 ? cleaned : `u_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function sanitizeEmoteId(raw: unknown): EmoteId | null {
+  if (raw === 'hey' || raw === 'clap' || raw === 'salute' || raw === 'gg') return raw;
+  return null;
+}
+
+function sanitizeQuickMatchMode(raw: unknown): RoomType {
+  return raw === 'duel_1v1' ? 'duel_1v1' : 'tdm';
+}
+
+function sanitizeChatMessage(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[<>]/g, '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
 }
 
 function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
@@ -642,6 +672,115 @@ function broadcastSocialOnlineList(): void {
   }
 }
 
+function getQueuedEntriesForMode(mode: RoomType): QuickMatchQueueEntry[] {
+  const list: QuickMatchQueueEntry[] = [];
+  for (const [uid, entry] of quickMatchQueue) {
+    const user = socialUsers.get(uid);
+    if (!user || user.ws.readyState !== WebSocket.OPEN) {
+      quickMatchQueue.delete(uid);
+      continue;
+    }
+    if (entry.mode === mode) {
+      list.push(entry);
+    }
+  }
+  list.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+  return list;
+}
+
+function broadcastQuickMatchQueueStatus(mode: RoomType): void {
+  const entries = getQueuedEntriesForMode(mode);
+  const count = entries.length;
+  for (const entry of entries) {
+    const user = socialUsers.get(entry.userId);
+    if (user) {
+      sendJson(user.ws, {
+        type: 'social:quick_match_status',
+        searching: true,
+        mode,
+        queueCount: count,
+      });
+    }
+  }
+}
+
+function findOpenQuickMatchRoom(mode: RoomType): RoomState | null {
+  const maxCap = mode === 'duel_1v1' ? 2 : MAX_PLAYERS_PER_ROOM;
+  let bestQuickMatchRoom: RoomState | null = null;
+  let fallbackPublicTdm: RoomState | null = null;
+
+  for (const room of rooms.values()) {
+    if (room.roomType !== mode) continue;
+    if (room.players.size <= 0 || room.players.size >= maxCap) continue;
+    if (mode === 'tdm' && room.tdmWinnerTeam !== null) continue;
+    if (mode === 'duel_1v1' && room.duel && room.duel.phase !== 'waiting') continue;
+
+    if (room.isQuickMatch) {
+      if (!bestQuickMatchRoom || room.players.size > bestQuickMatchRoom.players.size) {
+        bestQuickMatchRoom = room;
+      }
+    } else if (mode === 'tdm' && room.code === 'GLOBAL-TDM') {
+      fallbackPublicTdm = room;
+    }
+  }
+
+  return bestQuickMatchRoom ?? fallbackPublicTdm;
+}
+
+function tryResolveQuickMatch(mode: RoomType): void {
+  let entries = getQueuedEntriesForMode(mode);
+  if (entries.length === 0) return;
+
+  // 1) If an active Quick Match (or public GLOBAL-TDM) room already has players and open slots, drop queued players straight into it!
+  const openRoom = findOpenQuickMatchRoom(mode);
+  if (openRoom) {
+    const maxCap = mode === 'duel_1v1' ? 2 : MAX_PLAYERS_PER_ROOM;
+    const openSlots = Math.max(0, maxCap - openRoom.players.size);
+    if (openSlots > 0) {
+      const assigned = entries.slice(0, openSlots);
+      const existingNames = Array.from(openRoom.players.values()).map((p) => p.name);
+      const matchedNames = [...existingNames, ...assigned.map((e) => e.name)];
+      for (const entry of assigned) {
+        quickMatchQueue.delete(entry.userId);
+        const user = socialUsers.get(entry.userId);
+        if (user) {
+          sendJson(user.ws, {
+            type: 'social:quick_match_found',
+            roomCode: openRoom.code,
+            roomType: mode,
+            matchedNames,
+          });
+        }
+      }
+      entries = getQueuedEntriesForMode(mode);
+    }
+  }
+
+  // 2) Pair waiting online players directly into a shared Quick Match room!
+  const maxBatch = mode === 'duel_1v1' ? 2 : MAX_PLAYERS_PER_ROOM;
+  while (entries.length >= 2) {
+    const batch = entries.slice(0, maxBatch);
+    entries = entries.slice(batch.length);
+    const prefix = mode === 'duel_1v1' ? 'DUEL' : 'QM';
+    const roomCode = `${prefix}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const matchedNames = batch.map((e) => e.name);
+    for (const entry of batch) {
+      quickMatchQueue.delete(entry.userId);
+      const user = socialUsers.get(entry.userId);
+      if (user) {
+        sendJson(user.ws, {
+          type: 'social:quick_match_found',
+          roomCode,
+          roomType: mode,
+          matchedNames,
+        });
+      }
+    }
+  }
+
+  broadcastQuickMatchQueueStatus(mode);
+}
+
 function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
   const gameWss = new WebSocketServer({
     noServer: true,
@@ -836,7 +975,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
           challenge: {
             id: challengeId,
             roomCode,
-            rounds: DUEL_TOTAL_ROUNDS,
+            rounds: DUEL_WIN_TARGET,
             fromUserId: me.userId,
             fromName: me.name,
             fromCharacterId: me.characterId,
@@ -879,11 +1018,84 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
             message: `${me.name} declined your 1v1 Red Cage challenge.`,
           });
         }
+        return;
+      }
+
+      if (type === 'social:quick_match_join') {
+        const mode = sanitizeQuickMatchMode(msg.mode);
+        const prev = quickMatchQueue.get(me.userId);
+        quickMatchQueue.set(me.userId, {
+          userId: me.userId,
+          name: me.name,
+          mode,
+          enqueuedAt: Date.now(),
+        });
+        if (prev && prev.mode !== mode) {
+          broadcastQuickMatchQueueStatus(prev.mode);
+        }
+        tryResolveQuickMatch(mode);
+        return;
+      }
+
+      if (type === 'social:quick_match_cancel') {
+        const prev = quickMatchQueue.get(me.userId);
+        if (prev) {
+          quickMatchQueue.delete(me.userId);
+          broadcastQuickMatchQueueStatus(prev.mode);
+        }
+        sendJson(ws, {
+          type: 'social:quick_match_status',
+          searching: false,
+          mode: prev?.mode ?? 'tdm',
+          queueCount: 0,
+        });
+        return;
+      }
+
+      if (type === 'social:quick_match_deploy_now') {
+        const mode = sanitizeQuickMatchMode(msg.mode);
+        quickMatchQueue.delete(me.userId);
+        const openRoom = findOpenQuickMatchRoom(mode);
+        const prefix = mode === 'duel_1v1' ? 'DUEL' : 'QM';
+        const roomCode =
+          openRoom?.code ?? `${prefix}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        const existingNames = openRoom ? Array.from(openRoom.players.values()).map((p) => p.name) : [];
+
+        // Also pull any other queued players in the same mode right along with this player!
+        const companions = getQueuedEntriesForMode(mode).slice(
+          0,
+          mode === 'duel_1v1' ? 1 : MAX_PLAYERS_PER_ROOM - 1,
+        );
+        const matchedNames = [...existingNames, me.name, ...companions.map((c) => c.name)];
+        sendJson(ws, {
+          type: 'social:quick_match_found',
+          roomCode,
+          roomType: mode,
+          matchedNames,
+        });
+        for (const comp of companions) {
+          quickMatchQueue.delete(comp.userId);
+          const compUser = socialUsers.get(comp.userId);
+          if (compUser) {
+            sendJson(compUser.ws, {
+              type: 'social:quick_match_found',
+              roomCode,
+              roomType: mode,
+              matchedNames,
+            });
+          }
+        }
+        broadcastQuickMatchQueueStatus(mode);
       }
     });
 
     const cleanupSocial = () => {
       if (registeredId) {
+        const queued = quickMatchQueue.get(registeredId);
+        if (queued) {
+          quickMatchQueue.delete(registeredId);
+          broadcastQuickMatchQueueStatus(queued.mode);
+        }
         const current = socialUsers.get(registeredId);
         if (current && current.ws === ws) {
           socialUsers.delete(registeredId);
@@ -945,6 +1157,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
           room = {
             code: roomCode,
             roomType: requestedType,
+            isQuickMatch: roomCode.startsWith('QM-') || Boolean(msg.isQuickMatch),
             players: new Map(),
             redScore: 0,
             blueScore: 0,
@@ -1018,6 +1231,7 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
           lastGrenadeAt: 0,
           lastHealAt: 0,
           lastChatAt: 0,
+          lastEmoteAt: 0,
           msgCount: 0,
           msgWindowStart: now,
           isAlivePing: true,
@@ -1054,6 +1268,11 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
         if (room.roomType === 'duel_1v1' && room.duel && room.players.size === 2 && room.duel.phase === 'waiting') {
           startDuelRound(room, 1);
         }
+
+        // If this is an open Quick Match or GLOBAL-TDM room, immediately pull any waiting Quick Match searchers into it!
+        if (room.isQuickMatch || room.code === 'GLOBAL-TDM') {
+          tryResolveQuickMatch(room.roomType);
+        }
         return;
       }
 
@@ -1086,16 +1305,33 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
       }
 
       if (type === 'player:chat') {
-        if (now - player.lastChatAt < 1200) return;
+        if (now - player.lastChatAt < 550) return;
         player.lastChatAt = now;
-        const text = typeof msg.text === 'string' ? msg.text.replace(/[<>]/g, '').trim().slice(0, 48) : '';
+        const text = sanitizeChatMessage(msg.text);
         if (!text) return;
         broadcastRoom(room, {
           type: 'player:chat',
-          id: player.id,
+          id: `c_${now}_${crypto.randomBytes(2).toString('hex')}`,
+          senderId: player.id,
           name: player.name,
           team: player.team,
           text,
+          timestamp: now,
+        });
+        return;
+      }
+
+      if (type === 'player:emote') {
+        if (now - player.lastEmoteAt < 1100) return;
+        const emoteId = sanitizeEmoteId(msg.emoteId);
+        if (!emoteId) return;
+        player.lastEmoteAt = now;
+        broadcastRoom(room, {
+          type: 'player:emote',
+          id: player.id,
+          name: player.name,
+          team: player.team,
+          emoteId,
           timestamp: now,
         });
         return;
@@ -1272,6 +1508,7 @@ async function startServer(): Promise<void> {
     }));
     res.json({
       onlinePlayers: Math.max(socialUsers.size, list.reduce((sum, r) => sum + r.players, 0)),
+      quickMatchQueueCount: quickMatchQueue.size,
       rooms: list,
     });
   });

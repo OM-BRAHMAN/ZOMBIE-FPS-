@@ -765,6 +765,95 @@ export class FpsAudioEngine {
     });
   }
 
+  public playEmoteSfx(emoteId: 'hey' | 'clap' | 'salute' | 'gg'): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+
+    if (emoteId === 'clap') {
+      // 4 crisp rhythmic hand-clap bursts using bandpass-filtered noise snaps
+      const clapTimes = [0, 0.24, 0.48, 0.72, 0.96];
+      const bufferSize = Math.floor(ctx.sampleRate * 0.085);
+      const noiseBuf = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.28));
+      }
+
+      clapTimes.forEach((offset) => {
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1250 + Math.random() * 240, now + offset);
+        filter.Q.setValueAtTime(1.4, now + offset);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.32, now + offset);
+        g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.08);
+        src.connect(filter);
+        filter.connect(g);
+        g.connect(bus);
+        src.start(now + offset);
+      });
+      return;
+    }
+
+    if (emoteId === 'hey') {
+      // Friendly bright double-note wave chime
+      const notes = [587.33, 880.0];
+      notes.forEach((freq, i) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        const t = now + i * 0.11;
+        o.frequency.setValueAtTime(freq, t);
+        o.frequency.exponentialRampToValueAtTime(freq * 1.06, t + 0.14);
+        g.gain.setValueAtTime(0.19, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        o.connect(g);
+        g.connect(bus);
+        o.start(t);
+        o.stop(t + 0.24);
+      });
+      return;
+    }
+
+    if (emoteId === 'salute') {
+      // Crisp tactical bugle-style two-step salute chime
+      const notes = [440, 659.25, 880];
+      notes.forEach((freq, i) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'triangle';
+        const t = now + i * 0.08;
+        o.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.18, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+        o.connect(g);
+        g.connect(bus);
+        o.start(t);
+        o.stop(t + 0.26);
+      });
+      return;
+    }
+
+    // GG energetic chord hit
+    [523.25, 659.25, 1046.5].forEach((freq, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'triangle';
+      const t = now + i * 0.05;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.2, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      o.connect(g);
+      g.connect(bus);
+      o.start(t);
+      o.stop(t + 0.36);
+    });
+  }
+
   private synthShot(baseFreq: number): void {
     const target = this.getSfxTarget();
     if (!target) return;

@@ -1,4 +1,4 @@
-import type { LobbyCharacterId, OutfitId, WeaponId } from './fpsRules';
+import type { LobbyCharacterId, OutfitId, QuickMatchMode, WeaponId } from './fpsRules';
 
 export type SocialStatus = 'lobby' | 'in_tdm' | 'in_duel';
 
@@ -47,6 +47,18 @@ export interface SocialProfilePayload {
   status: SocialStatus;
 }
 
+export interface QuickMatchStatusEvent {
+  searching: boolean;
+  mode: QuickMatchMode;
+  queueCount: number;
+}
+
+export interface QuickMatchFoundEvent {
+  roomCode: string;
+  roomType: QuickMatchMode;
+  matchedNames: string[];
+}
+
 export interface SocialClientCallbacks {
   onConnectionChange: (connected: boolean) => void;
   onOnlineList: (users: OnlineSocialUser[]) => void;
@@ -56,6 +68,8 @@ export interface SocialClientCallbacks {
   onDuelChallengeReceived: (challenge: IncomingDuelChallenge) => void;
   onDuelChallengeSent: (toUserId: string, toName: string, roomCode: string) => void;
   onDuelStart: (roomCode: string, opponentName: string) => void;
+  onQuickMatchStatus: (ev: QuickMatchStatusEvent) => void;
+  onQuickMatchFound: (ev: QuickMatchFoundEvent) => void;
   onToast: (message: string) => void;
 }
 
@@ -118,6 +132,26 @@ export class SocialClient {
       fromUserId,
       roomCode,
       accept,
+    });
+  }
+
+  public joinQuickMatch(mode: QuickMatchMode = 'tdm'): void {
+    this.send({
+      type: 'social:quick_match_join',
+      mode,
+    });
+  }
+
+  public cancelQuickMatch(): void {
+    this.send({
+      type: 'social:quick_match_cancel',
+    });
+  }
+
+  public deployQuickMatchNow(mode: QuickMatchMode = 'tdm'): void {
+    this.send({
+      type: 'social:quick_match_deploy_now',
+      mode,
     });
   }
 
@@ -191,6 +225,20 @@ export class SocialClient {
           );
         } else if (type === 'social:duel_start') {
           this.callbacks.onDuelStart(String(msg.roomCode ?? ''), String(msg.opponentName ?? 'Rival'));
+        } else if (type === 'social:quick_match_status') {
+          this.callbacks.onQuickMatchStatus({
+            searching: Boolean(msg.searching),
+            mode: msg.mode === 'duel_1v1' ? 'duel_1v1' : 'tdm',
+            queueCount: Number(msg.queueCount) || 0,
+          });
+        } else if (type === 'social:quick_match_found') {
+          this.callbacks.onQuickMatchFound({
+            roomCode: String(msg.roomCode ?? 'GLOBAL-TDM'),
+            roomType: msg.roomType === 'duel_1v1' ? 'duel_1v1' : 'tdm',
+            matchedNames: Array.isArray(msg.matchedNames)
+              ? msg.matchedNames.map((n) => String(n))
+              : [],
+          });
         } else if (type === 'social:toast' && typeof msg.message === 'string') {
           this.callbacks.onToast(msg.message);
         }

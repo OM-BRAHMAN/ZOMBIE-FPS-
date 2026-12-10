@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { getOutfitPreset, type LobbyCharacterId, type OutfitId } from './fpsRules';
+import { getEmotePreset, getOutfitPreset, type EmoteId, type LobbyCharacterId, type OutfitId } from './fpsRules';
 import type { RemotePlayerState, TeamId } from './multiplayerClient';
 
 export interface RemoteSoldierRig {
@@ -17,6 +17,12 @@ export interface RemoteSoldierRig {
   nameSprite: THREE.Sprite;
   nameCanvas: HTMLCanvasElement;
   nameTex: THREE.CanvasTexture;
+  emoteSprite: THREE.Sprite;
+  emoteCanvas: HTMLCanvasElement;
+  emoteTex: THREE.CanvasTexture;
+  activeEmote: EmoteId | null;
+  emoteTimer: number;
+  emoteDuration: number;
   muzzleTimer: number;
   walkPhase: number;
   lastHpDrawn: number;
@@ -88,6 +94,25 @@ function drawNameplate(
   const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
   ctx.fillStyle = team === 'red' ? '#ef4444' : '#3b82f6';
   ctx.fillRect(barX, barY, Math.round(barW * ratio), barH);
+}
+
+function drawEmoteBubble(canvas: HTMLCanvasElement, emoteId: EmoteId): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const preset = getEmotePreset(emoteId);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = 'rgba(12, 16, 24, 0.92)';
+  ctx.fillRect(10, 8, canvas.width - 20, canvas.height - 20);
+  ctx.strokeStyle = preset.accentColor;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(10, 8, canvas.width - 20, canvas.height - 20);
+
+  ctx.font = '700 28px "Chakra Petch", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`${preset.emoji} ${preset.name.toUpperCase()}`, canvas.width / 2, (canvas.height - 4) / 2);
 }
 
 /**
@@ -323,6 +348,20 @@ export function createRemoteSoldierRig(
   nameSprite.position.set(0, 2.2, 0);
   root.add(nameSprite);
 
+  // Floating 3D Emote Callout Sprite (Clap 👏, Hey 👋🏻, Salute 🫡, GG 🔥)
+  const emoteCanvas = document.createElement('canvas');
+  emoteCanvas.width = 256;
+  emoteCanvas.height = 76;
+  const emoteTex = new THREE.CanvasTexture(emoteCanvas);
+  emoteTex.colorSpace = THREE.SRGBColorSpace;
+  const emoteSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: emoteTex, transparent: true, depthTest: false }),
+  );
+  emoteSprite.scale.set(1.5, 0.45, 1);
+  emoteSprite.position.set(0, 2.74, 0);
+  emoteSprite.visible = false;
+  root.add(emoteSprite);
+
   return {
     root,
     bodyPivot,
@@ -337,6 +376,12 @@ export function createRemoteSoldierRig(
     nameSprite,
     nameCanvas,
     nameTex,
+    emoteSprite,
+    emoteCanvas,
+    emoteTex,
+    activeEmote: null,
+    emoteTimer: 0,
+    emoteDuration: 0,
     muzzleTimer: 0,
     walkPhase: 0,
     lastHpDrawn: player.hp,
@@ -344,6 +389,16 @@ export function createRemoteSoldierRig(
     outfitId: player.outfitId,
     characterId: player.characterId,
   };
+}
+
+export function triggerRemoteSoldierEmote(rig: RemoteSoldierRig, emoteId: EmoteId): void {
+  const preset = getEmotePreset(emoteId);
+  rig.activeEmote = preset.id;
+  rig.emoteDuration = preset.durationSec;
+  rig.emoteTimer = preset.durationSec;
+  drawEmoteBubble(rig.emoteCanvas, preset.id);
+  rig.emoteTex.needsUpdate = true;
+  rig.emoteSprite.visible = true;
 }
 
 export function updateRemoteSoldierRig(
@@ -387,6 +442,33 @@ export function updateRemoteSoldierRig(
   if (rig.muzzleTimer > 0) {
     rig.muzzleTimer = Math.max(0, rig.muzzleTimer - dt);
     rig.muzzleFlash.visible = rig.muzzleTimer > 0;
+  }
+
+  // Live 3D Emote Bubble & Character Celebration Motion (Clap 👏 / Hey 👋🏻 / Salute 🫡 / GG 🔥)
+  if (rig.emoteTimer > 0 && rig.activeEmote) {
+    rig.emoteTimer = Math.max(0, rig.emoteTimer - dt);
+    const elapsed = rig.emoteDuration - rig.emoteTimer;
+    rig.emoteSprite.visible = rig.emoteTimer > 0;
+    rig.emoteSprite.position.y = 2.74 + Math.sin(elapsed * 7.5) * 0.08;
+    const pop = Math.min(1, elapsed * 7);
+    const scaleBoost = pop * (1 + Math.sin(elapsed * 9) * 0.05);
+    rig.emoteSprite.scale.set(1.5 * scaleBoost, 0.45 * scaleBoost, 1);
+    if (rig.activeEmote === 'clap') {
+      rig.modelMount.position.y = Math.abs(Math.sin(elapsed * Math.PI * 3.8)) * 0.07;
+      rig.bodyPivot.rotation.z = Math.sin(elapsed * 6.5) * 0.06;
+    } else if (rig.activeEmote === 'hey') {
+      rig.bodyPivot.rotation.z = Math.sin(elapsed * 10.5) * 0.09;
+    } else {
+      rig.modelMount.position.y = Math.abs(Math.sin(elapsed * 6)) * 0.06;
+      rig.bodyPivot.rotation.z = 0;
+    }
+    if (rig.emoteTimer <= 0) {
+      rig.activeEmote = null;
+      rig.emoteSprite.visible = false;
+      rig.bodyPivot.rotation.z = 0;
+    }
+  } else {
+    rig.bodyPivot.rotation.z *= 0.84;
   }
 
   if (rig.lastHpDrawn !== target.hp || rig.lastNameDrawn !== target.name) {
