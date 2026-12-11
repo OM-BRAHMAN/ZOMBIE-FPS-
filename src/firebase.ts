@@ -142,7 +142,7 @@ export async function createCloudPlayerProfile(
       matchesPlayed: clean.matchesPlayed,
       characterId: clean.characterId,
       outfitId: clean.outfitId,
-      primaryWeapon: clean.primaryWeapon,
+      primaryWeapon: clean.primaryWeapon === 'lr9_marksman' ? 'kriss' : clean.primaryWeapon,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -172,7 +172,8 @@ export async function updateCloudPlayerLoadout(
     payload.outfitId = clampCareerProfile({ outfitId: patch.outfitId }).outfitId;
   }
   if (patch.primaryWeapon !== undefined) {
-    payload.primaryWeapon = clampCareerProfile({ primaryWeapon: patch.primaryWeapon }).primaryWeapon;
+    const cleanW = clampCareerProfile({ primaryWeapon: patch.primaryWeapon }).primaryWeapon;
+    payload.primaryWeapon = cleanW === 'lr9_marksman' ? 'kriss' : cleanW;
   }
   try {
     await updateDoc(doc(db, 'users', uid), payload);

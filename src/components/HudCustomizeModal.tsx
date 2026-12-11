@@ -10,6 +10,7 @@ import {
 interface HudCustomizeModalProps {
   open: boolean;
   mode: 'solo' | 'multiplayer';
+  isOfflineBotMatch?: boolean;
   layout: HudLayoutSettings;
   touchEnabled: boolean;
   selectedControl: HudControlId | null;
@@ -25,6 +26,7 @@ interface HudCustomizeModalProps {
 export const HudCustomizeModal: React.FC<HudCustomizeModalProps> = ({
   open,
   mode,
+  isOfflineBotMatch = false,
   layout,
   touchEnabled,
   selectedControl,
@@ -47,7 +49,7 @@ export const HudCustomizeModal: React.FC<HudCustomizeModalProps> = ({
 
   if (!open) return null;
 
-  const isOfflinePaused = mode === 'solo';
+  const isOfflinePaused = mode === 'solo' || isOfflineBotMatch;
   const availableControls = HUD_CONTROL_META.filter((m) => touchEnabled || !m.touchOnly);
   const activeMeta = selectedControl
     ? HUD_CONTROL_META.find((m) => m.id === selectedControl) ?? null

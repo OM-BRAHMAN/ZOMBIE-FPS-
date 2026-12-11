@@ -5,10 +5,12 @@ import {
   getEmotePreset,
   getLobbyCharacterPreset,
   getOutfitPreset,
+  getWeaponSkinPreset,
   type EmoteId,
   type LobbyCharacterId,
   type OutfitId,
   type WeaponId,
+  type WeaponSkinId,
 } from './fpsRules';
 
 const PEDESTAL_DECK_Y = 0.072;
@@ -150,7 +152,7 @@ function computeArmDropRadians(
   return THREE.MathUtils.clamp(restAngleRad - targetAngleRad, 0.12, 1.15);
 }
 
-function createProceduralDieselTexture(baseHex: number, accentHex: number): THREE.CanvasTexture {
+export function createProceduralDieselTexture(baseHex: number, accentHex: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 512;
@@ -191,7 +193,7 @@ function createProceduralDieselTexture(baseHex: number, accentHex: number): THRE
   return tex;
 }
 
-function buildLobbyWeaponMesh(weaponId: WeaponId): THREE.Group {
+export function buildLobbyWeaponMesh(weaponId: WeaponId): THREE.Group {
   const g = new THREE.Group();
   const darkSteel = new THREE.MeshStandardMaterial({
     color: 0x161a20,
@@ -213,6 +215,39 @@ function buildLobbyWeaponMesh(weaponId: WeaponId): THREE.Group {
     roughness: 0.32,
     metalness: 0.78,
   });
+
+  if (weaponId === 'lr9_marksman') {
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.075, 0.46), darkSteel);
+    receiver.position.set(0, 0.035, -0.04);
+    g.add(receiver);
+
+    const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.064, 0.34), mattePolymer);
+    handguard.position.set(0, 0.034, -0.34);
+    g.add(handguard);
+
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.42, 14), darkSteel);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.042, -0.62);
+    g.add(barrel);
+
+    const scopeTube = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.28, 16), gunmetal);
+    scopeTube.rotation.x = Math.PI / 2;
+    scopeTube.position.set(0, 0.115, -0.08);
+    g.add(scopeTube);
+
+    const mount = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.04, 0.14), brassTrim);
+    mount.position.set(0, 0.082, -0.08);
+    g.add(mount);
+
+    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.15, 0.08), darkSteel);
+    mag.position.set(0, -0.075, -0.08);
+    g.add(mag);
+
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.11, 0.28), mattePolymer);
+    stock.position.set(0, 0.015, 0.31);
+    g.add(stock);
+    return g;
+  }
 
   if (weaponId === 'kriss') {
     const upperReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.088, 0.42), mattePolymer);
@@ -404,8 +439,9 @@ export function createLobbyHeroRig(
     kriss: buildLobbyWeaponMesh('kriss'),
     mk_23: buildLobbyWeaponMesh('mk_23'),
     glock_17: buildLobbyWeaponMesh('glock_17'),
+    lr9_marksman: buildLobbyWeaponMesh('lr9_marksman'),
   };
-  for (const id of ['kriss', 'mk_23', 'glock_17'] as const) {
+  for (const id of ['kriss', 'mk_23', 'glock_17', 'lr9_marksman'] as const) {
     weaponMeshes[id].visible = id === initialWeapon;
     gunMount.add(weaponMeshes[id]);
   }
@@ -995,8 +1031,52 @@ export function applyLobbyHeroOutfit(rig: LobbyHeroRig, outfitId: OutfitId): voi
 
 export function applyLobbyHeroWeapon(rig: LobbyHeroRig, weaponId: WeaponId): void {
   rig.activeWeaponId = weaponId;
-  for (const id of ['kriss', 'mk_23', 'glock_17'] as const) {
+  for (const id of ['kriss', 'mk_23', 'glock_17', 'lr9_marksman'] as const) {
     rig.weaponMeshes[id].visible = id === weaponId;
+  }
+}
+
+export function applyLobbyHeroWeaponSkin(rig: LobbyHeroRig, skinId: WeaponSkinId): void {
+  const skin = getWeaponSkinPreset(skinId);
+  const primary = new THREE.Color(skin.primaryHex);
+  const accent = new THREE.Color(skin.accentHex);
+  const emissive = new THREE.Color(skin.emissiveHex);
+
+  for (const id of ['kriss', 'mk_23', 'glock_17', 'lr9_marksman'] as const) {
+    let idx = 0;
+    rig.weaponMeshes[id].traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        const std = m as THREE.MeshStandardMaterial;
+        if (!std || !('color' in std)) continue;
+        if (!std.userData._origColorHex) {
+          std.userData._origColorHex = std.color.getHex();
+          std.userData._origMetalness = std.metalness ?? 0.4;
+          std.userData._origRoughness = std.roughness ?? 0.5;
+        }
+        if (skin.tintStrength <= 0) {
+          std.color.setHex(std.userData._origColorHex as number);
+          std.metalness = std.userData._origMetalness as number;
+          std.roughness = std.userData._origRoughness as number;
+          if (std.emissive) {
+            std.emissive.setHex(0x000000);
+            std.emissiveIntensity = 0;
+          }
+        } else {
+          std.color.copy(idx % 3 === 0 ? accent : primary);
+          std.metalness = skin.metalness;
+          std.roughness = skin.roughness;
+          if (std.emissive) {
+            std.emissive.copy(emissive);
+            std.emissiveIntensity = idx % 3 === 0 ? skin.emissiveIntensity * 1.15 : skin.emissiveIntensity * 0.45;
+          }
+        }
+        std.needsUpdate = true;
+        idx++;
+      }
+    });
   }
 }
 

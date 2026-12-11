@@ -1,4 +1,4 @@
-export type WeaponId = 'mk_23' | 'glock_17' | 'kriss';
+export type WeaponId = 'mk_23' | 'glock_17' | 'kriss' | 'lr9_marksman';
 
 export interface WeaponConfig {
   id: WeaponId;
@@ -89,6 +89,28 @@ export const WEAPON_CONFIGS: readonly WeaponConfig[] = [
     reloadAudioUrl: '/assets/audios/weapons/kriss/reload.ogg',
     drawAudioUrl: '/assets/audios/weapons/kriss/draw.ogg',
     outAudioUrl: '/assets/audios/weapons/kriss/out.ogg',
+  },
+  {
+    id: 'lr9_marksman',
+    slot: 5,
+    label: 'LR-9 Marksman',
+    role: 'OpenStrike 4x Sniper',
+    firerate: 1.5,
+    shotCooldown: 0.68,
+    maxBullets: 8,
+    startAmmo: 24,
+    maxReserveAmmo: 48,
+    pickupAmmo: 8,
+    damage: 88,
+    reloadDuration: 1.75,
+    recoilPitch: 0.068,
+    recoilYaw: 0.014,
+    adsFov: 22,
+    modelUrl: '/assets/models/weapons/lr9_marksman/dmr.glb',
+    shootAudioUrl: '/assets/audios/weapons/lr9_marksman/fire.ogg',
+    reloadAudioUrl: '/assets/audios/weapons/lr9_marksman/reload.ogg',
+    drawAudioUrl: '/assets/audios/weapons/lr9_marksman/draw.ogg',
+    outAudioUrl: '/assets/audios/weapons/lr9_marksman/out.ogg',
   },
 ] as const;
 
@@ -796,8 +818,12 @@ export type HudControlId =
   | 'reload'
   | 'medkit'
   | 'grenade'
+  | 'gloo_wall'
+  | 'scorestreak'
   | 'weapons'
-  | 'vitals';
+  | 'vitals'
+  | 'chat'
+  | 'emote';
 
 export interface HudControlConfig {
   x: number; // -540 .. 540 px offset from default anchor
@@ -820,10 +846,14 @@ export const HUD_CONTROL_META: readonly HudControlMeta[] = [
   { id: 'joystick', label: 'Joystick', shortLabel: 'JOY', touchOnly: true },
   { id: 'sprint', label: 'Sprint Lock', shortLabel: 'SPRINT', touchOnly: true },
   { id: 'jump', label: 'Jump', shortLabel: 'JUMP', touchOnly: true },
-  { id: 'crouch', label: 'Crouch', shortLabel: 'CROUCH', touchOnly: true },
+  { id: 'crouch', label: 'Crouch / Slide', shortLabel: 'SLIDE', touchOnly: true },
   { id: 'reload', label: 'Reload', shortLabel: 'RELOAD', touchOnly: true },
   { id: 'medkit', label: 'Medkit', shortLabel: 'MEDKIT' },
   { id: 'grenade', label: 'Grenade', shortLabel: 'FRAG' },
+  { id: 'gloo_wall', label: 'Gloo Wall', shortLabel: 'GLOO' },
+  { id: 'scorestreak', label: 'UAV / Surge', shortLabel: 'STREAK' },
+  { id: 'chat', label: 'Chat Button', shortLabel: 'CHAT' },
+  { id: 'emote', label: 'Emotes Button', shortLabel: 'EMOTES' },
   { id: 'weapons', label: 'Weapon Deck', shortLabel: 'GUNS' },
   { id: 'vitals', label: 'Match Bar', shortLabel: 'STATS' },
 ] as const;
@@ -847,6 +877,10 @@ export function createDefaultHudControls(): Record<HudControlId, HudControlConfi
     reload: { ...DEFAULT_HUD_CONTROL_CONFIG },
     medkit: { ...DEFAULT_HUD_CONTROL_CONFIG },
     grenade: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    gloo_wall: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    scorestreak: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    chat: { ...DEFAULT_HUD_CONTROL_CONFIG },
+    emote: { ...DEFAULT_HUD_CONTROL_CONFIG },
     weapons: { ...DEFAULT_HUD_CONTROL_CONFIG },
     vitals: { ...DEFAULT_HUD_CONTROL_CONFIG },
   };
@@ -952,8 +986,105 @@ export function resetSingleHudControl(
 export function shouldPauseSimulationDuringHudEdit(
   mode: 'solo' | 'multiplayer',
   editingHud: boolean,
+  isOfflineBotMatch = false,
 ): boolean {
-  return editingHud && mode === 'solo';
+  return editingHud && (mode === 'solo' || isOfflineBotMatch);
+}
+
+// ============================================================
+// FEMALE VOICE COMBAT ANNOUNCER (FIRST BLOOD / DOUBLE KILL / STREAKS)
+// ============================================================
+
+export type KillCalloutId =
+  | 'first_blood'
+  | 'double_kill'
+  | 'triple_kill'
+  | 'unstoppable'
+  | 'headshot';
+
+export interface KillCalloutAnnouncement {
+  id: KillCalloutId;
+  bannerText: string;
+  spokenText: string;
+  durationSec: number;
+}
+
+/**
+ * Pure combat announcer resolver.
+ * - First kill of a match always announces "First Blood!" (classic BGMI / Free Fire callout).
+ * - Multi-kill streaks announce "Double Kill!", "Triple Kill!", and "Unstoppable!".
+ * - Standalone headshots announce "Headshot!".
+ */
+export function resolveKillAnnouncerCallout(params: {
+  isFirstBlood: boolean;
+  killStreakCount: number;
+  headshot: boolean;
+}): KillCalloutAnnouncement | null {
+  if (params.isFirstBlood) {
+    return {
+      id: 'first_blood',
+      bannerText: params.headshot ? 'FIRST BLOOD · HEADSHOT!' : 'FIRST BLOOD!',
+      spokenText: 'First Blood!',
+      durationSec: 2.4,
+    };
+  }
+  if (params.killStreakCount >= 4) {
+    return {
+      id: 'unstoppable',
+      bannerText: 'UNSTOPPABLE · 4X STREAK!',
+      spokenText: 'Unstoppable!',
+      durationSec: 2.5,
+    };
+  }
+  if (params.killStreakCount === 3) {
+    return {
+      id: 'triple_kill',
+      bannerText: 'TRIPLE KILL!',
+      spokenText: 'Triple Kill!',
+      durationSec: 2.2,
+    };
+  }
+  if (params.killStreakCount === 2) {
+    return {
+      id: 'double_kill',
+      bannerText: params.headshot ? 'DOUBLE KILL · HEADSHOT!' : 'DOUBLE KILL!',
+      spokenText: 'Double Kill!',
+      durationSec: 2.1,
+    };
+  }
+  if (params.headshot) {
+    return {
+      id: 'headshot',
+      bannerText: 'HEADSHOT!',
+      spokenText: 'Headshot!',
+      durationSec: 1.6,
+    };
+  }
+  return null;
+}
+
+const FEMALE_VOICE_PRIORITY_PATTERNS: readonly RegExp[] = [
+  /google uk english female/i,
+  /google us english/i,
+  /\b(samantha|aria|jenny|zira|victoria|karen|moira|tessa|susan|heera|veena|neerja|sonia|natasha|ava|allison|allie|serena|kate|fiona|emily|emma|olivia)\b/i,
+  /\bfemale\b|\bwoman\b/i,
+];
+
+/**
+ * Picks the clearest female English speechSynthesis voice available on the device.
+ */
+export function selectPreferredFemaleVoiceName(
+  voices: ReadonlyArray<{ name: string; lang: string }>,
+): string | null {
+  if (!voices || voices.length === 0) return null;
+  const englishVoices = voices.filter((v) => /^en([-_]|$)/i.test(v.lang));
+  const pool = englishVoices.length > 0 ? englishVoices : voices;
+
+  for (const pattern of FEMALE_VOICE_PRIORITY_PATTERNS) {
+    const match = pool.find((v) => pattern.test(v.name));
+    if (match) return match.name;
+  }
+  return pool[0]?.name ?? null;
 }
 
 // ============================================================
@@ -2045,7 +2176,14 @@ export function sanitizeRoomCode(raw: unknown): string {
 // ============================================================
 
 export type OutfitId = 'urban_ops' | 'desert_storm' | 'crimson_guard' | 'cobalt_strike';
-export type LobbyModeId = 'multiplayer' | 'solo';
+export type BotMatchMode =
+  | 'bot_1v1'
+  | 'bot_2v2'
+  | 'bot_4v4'
+  | 'openstrike_foundry'
+  | 'opensf_desert_camp';
+export type LobbyModeId = 'multiplayer' | 'solo' | BotMatchMode;
+export type CameraViewMode = 'fpp' | 'tpp';
 
 export interface OutfitPreset {
   id: OutfitId;
@@ -2153,6 +2291,7 @@ export interface CareerProfile {
   characterId: LobbyCharacterId;
   outfitId: OutfitId;
   primaryWeapon: WeaponId;
+  weaponSkinId: WeaponSkinId;
 }
 
 export const DEFAULT_CAREER_PROFILE: CareerProfile = {
@@ -2164,16 +2303,21 @@ export const DEFAULT_CAREER_PROFILE: CareerProfile = {
   characterId: 'soldier_glb',
   outfitId: 'urban_ops',
   primaryWeapon: 'kriss',
+  weaponSkinId: 'tactical_matte',
 };
 
 export function clampCareerProfile(raw: Partial<CareerProfile> | null | undefined): CareerProfile {
   if (!raw) return { ...DEFAULT_CAREER_PROFILE };
   const validWeapon =
-    raw.primaryWeapon === 'mk_23' || raw.primaryWeapon === 'glock_17' || raw.primaryWeapon === 'kriss'
+    raw.primaryWeapon === 'mk_23' ||
+    raw.primaryWeapon === 'glock_17' ||
+    raw.primaryWeapon === 'kriss' ||
+    raw.primaryWeapon === 'lr9_marksman'
       ? raw.primaryWeapon
       : DEFAULT_CAREER_PROFILE.primaryWeapon;
   const outfit = getOutfitPreset(raw.outfitId).id;
   const character = getLobbyCharacterPreset(raw.characterId).id;
+  const weaponSkin = getWeaponSkinPreset(raw.weaponSkinId).id;
   return {
     callsign: sanitizePlayerName(raw.callsign ?? DEFAULT_CAREER_PROFILE.callsign),
     totalKills: Math.max(0, Math.floor(Number(raw.totalKills) || 0)),
@@ -2183,6 +2327,7 @@ export function clampCareerProfile(raw: Partial<CareerProfile> | null | undefine
     characterId: character,
     outfitId: outfit,
     primaryWeapon: validWeapon,
+    weaponSkinId: weaponSkin,
   };
 }
 
@@ -2537,6 +2682,27 @@ export const HEADSHOT_SOUND_PRESETS: readonly HeadshotSoundPreset[] = [
   { id: 'silent', label: 'Visual Only', tagline: 'No extra crit ping' },
 ] as const;
 
+export type HitmarkerSoundId =
+  | 'classic_tick'
+  | 'tactical_snap'
+  | 'heavy_thud'
+  | 'steel_click'
+  | 'crisp_pop';
+
+export interface HitmarkerSoundPreset {
+  id: HitmarkerSoundId;
+  label: string;
+  tagline: string;
+}
+
+export const HITMARKER_SOUND_PRESETS: readonly HitmarkerSoundPreset[] = [
+  { id: 'classic_tick', label: 'Classic Tick', tagline: 'Signature BGMI hit tick' },
+  { id: 'tactical_snap', label: 'Free Fire Snap', tagline: 'Punchy high-snap impact' },
+  { id: 'heavy_thud', label: 'Armor Thud', tagline: 'Deep vest impact punch' },
+  { id: 'steel_click', label: 'Steel Click', tagline: 'Dry metallic hit click' },
+  { id: 'crisp_pop', label: 'Crisp Pop', tagline: 'Clean esports micro-pop' },
+] as const;
+
 export interface HitMarkerColorSwatch {
   id: string;
   label: string;
@@ -2553,16 +2719,55 @@ export const HIT_MARKER_COLORS: readonly HitMarkerColorSwatch[] = [
   { id: 'magenta', label: 'Magenta', hex: '#e879f9' },
 ] as const;
 
+export type CrosshairStyleId = 'classic' | 'sf_tcross' | 'ring' | 'dot';
+
+export interface CrosshairStylePreset {
+  id: CrosshairStyleId;
+  label: string;
+  tagline: string;
+}
+
+export const CROSSHAIR_STYLE_PRESETS: readonly CrosshairStylePreset[] = [
+  { id: 'classic', label: 'Classic 4-Tick', tagline: 'Standard tactical cross' },
+  { id: 'sf_tcross', label: 'SF T-Cross', tagline: 'OpenSF open-top headshot sight' },
+  { id: 'ring', label: 'Tactical Ring', tagline: 'OpenSF circular reticle' },
+  { id: 'dot', label: 'Precision Dot', tagline: 'Minimal red-dot center' },
+];
+
+export const CROSSHAIR_COLORS: ReadonlyArray<{ label: string; hex: string }> = [
+  { label: 'White', hex: '#ffffff' },
+  { label: 'SF Green', hex: '#22c55e' },
+  { label: 'Cyan', hex: '#38bdf8' },
+  { label: 'Amber', hex: '#facc15' },
+  { label: 'Crimson', hex: '#ef4444' },
+];
+
 export interface HitFeedbackSettings {
   bodyHitColor: string;
   headshotColor: string;
+  hitmarkerSoundEnabled: boolean;
+  hitmarkerSound: HitmarkerSoundId;
+  headshotChimeEnabled: boolean;
   headshotSound: HeadshotSoundId;
+  hitAudioVolume: number; // 0.2 .. 1.5 relative multiplier
+  announcerVoiceEnabled: boolean;
+  crosshairStyle: CrosshairStyleId;
+  crosshairColor: string;
+  crosshairDot: boolean;
 }
 
 export const DEFAULT_HIT_FEEDBACK: HitFeedbackSettings = {
   bodyHitColor: '#facc15',
   headshotColor: '#ef4444',
+  hitmarkerSoundEnabled: true,
+  hitmarkerSound: 'classic_tick',
+  headshotChimeEnabled: true,
   headshotSound: 'classic',
+  hitAudioVolume: 1.0,
+  announcerVoiceEnabled: true,
+  crosshairStyle: 'classic',
+  crosshairColor: '#ffffff',
+  crosshairDot: true,
 };
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -2572,6 +2777,18 @@ export function sanitizeHexColor(raw: unknown, fallback: string): string {
   const trimmed = raw.trim();
   if (!HEX_COLOR_RE.test(trimmed)) return fallback;
   return trimmed.toLowerCase();
+}
+
+export function sanitizeHitmarkerSoundId(raw: unknown): HitmarkerSoundId {
+  if (typeof raw === 'string') {
+    const match = HITMARKER_SOUND_PRESETS.find((p) => p.id === raw);
+    if (match) return match.id;
+  }
+  return DEFAULT_HIT_FEEDBACK.hitmarkerSound;
+}
+
+export function getHitmarkerSoundPreset(id: HitmarkerSoundId): HitmarkerSoundPreset {
+  return HITMARKER_SOUND_PRESETS.find((p) => p.id === id) ?? HITMARKER_SOUND_PRESETS[0];
 }
 
 export function sanitizeHeadshotSoundId(raw: unknown): HeadshotSoundId {
@@ -2586,14 +2803,114 @@ export function getHeadshotSoundPreset(id: HeadshotSoundId): HeadshotSoundPreset
   return HEADSHOT_SOUND_PRESETS.find((p) => p.id === id) ?? HEADSHOT_SOUND_PRESETS[0];
 }
 
+export function sanitizeCrosshairStyleId(raw: unknown): CrosshairStyleId {
+  if (typeof raw === 'string') {
+    const match = CROSSHAIR_STYLE_PRESETS.find((p) => p.id === raw);
+    if (match) return match.id;
+  }
+  return DEFAULT_HIT_FEEDBACK.crosshairStyle;
+}
+
 export function clampHitFeedback(
   partial?: Partial<HitFeedbackSettings> | null,
 ): HitFeedbackSettings {
+  const rawVol = Number(partial?.hitAudioVolume);
+  const hitAudioVolume = Number.isFinite(rawVol)
+    ? Math.round(Math.max(0.2, Math.min(1.5, rawVol)) * 100) / 100
+    : DEFAULT_HIT_FEEDBACK.hitAudioVolume;
   return {
     bodyHitColor: sanitizeHexColor(partial?.bodyHitColor, DEFAULT_HIT_FEEDBACK.bodyHitColor),
     headshotColor: sanitizeHexColor(partial?.headshotColor, DEFAULT_HIT_FEEDBACK.headshotColor),
+    hitmarkerSoundEnabled:
+      typeof partial?.hitmarkerSoundEnabled === 'boolean'
+        ? partial.hitmarkerSoundEnabled
+        : DEFAULT_HIT_FEEDBACK.hitmarkerSoundEnabled,
+    hitmarkerSound: sanitizeHitmarkerSoundId(partial?.hitmarkerSound),
+    headshotChimeEnabled:
+      typeof partial?.headshotChimeEnabled === 'boolean'
+        ? partial.headshotChimeEnabled
+        : DEFAULT_HIT_FEEDBACK.headshotChimeEnabled,
     headshotSound: sanitizeHeadshotSoundId(partial?.headshotSound),
+    hitAudioVolume,
+    announcerVoiceEnabled:
+      typeof partial?.announcerVoiceEnabled === 'boolean'
+        ? partial.announcerVoiceEnabled
+        : DEFAULT_HIT_FEEDBACK.announcerVoiceEnabled,
+    crosshairStyle: sanitizeCrosshairStyleId(partial?.crosshairStyle),
+    crosshairColor: sanitizeHexColor(partial?.crosshairColor, DEFAULT_HIT_FEEDBACK.crosshairColor),
+    crosshairDot:
+      typeof partial?.crosshairDot === 'boolean'
+        ? partial.crosshairDot
+        : DEFAULT_HIT_FEEDBACK.crosshairDot,
   };
+}
+
+// ============================================================
+// Free Fire / BGMI Combat Feel: Floating Damage Numbers & Directional Hit Arc
+// ============================================================
+
+export interface DamageNumberPopup {
+  id: number;
+  amount: number;
+  headshot: boolean;
+  xPct: number; // 8 .. 92 screen %
+  yPct: number; // 10 .. 88 screen %
+  ageSec: number;
+  maxAgeSec: number;
+}
+
+export function stepDamagePopups(
+  popups: readonly DamageNumberPopup[],
+  dt: number,
+  maxActive = 12,
+): DamageNumberPopup[] {
+  const safeDt = Math.max(0, dt);
+  const next: DamageNumberPopup[] = [];
+  for (const p of popups) {
+    const ageSec = p.ageSec + safeDt;
+    if (ageSec < p.maxAgeSec) {
+      next.push({ ...p, ageSec });
+    }
+  }
+  return next.length > maxActive ? next.slice(next.length - maxActive) : next;
+}
+
+export function computeDamagePopupMotion(popup: DamageNumberPopup): {
+  offsetYPx: number;
+  opacity: number;
+  scale: number;
+} {
+  const t = Math.max(0, Math.min(1, popup.ageSec / Math.max(0.05, popup.maxAgeSec)));
+  const easeOut = 1 - Math.pow(1 - t, 2.2);
+  const offsetYPx = -(popup.headshot ? 52 : 36) * easeOut;
+  const opacity = t < 0.65 ? 1 : Math.max(0, 1 - (t - 0.65) / 0.35);
+  const popBoost = t < 0.16 ? 1 + (1 - t / 0.16) * (popup.headshot ? 0.45 : 0.25) : 1;
+  const scale = (popup.headshot ? 1.18 : 0.96) * popBoost;
+  return {
+    offsetYPx: Number(offsetYPx.toFixed(1)),
+    opacity: Number(opacity.toFixed(2)),
+    scale: Number(scale.toFixed(2)),
+  };
+}
+
+/**
+ * Computes the clockwise screen-space angle (degrees, 0 = straight ahead / top,
+ * 90 = right, 180 = behind / bottom, 270 = left) pointing from player toward attacker.
+ */
+export function computeDirectionalHitAngleDeg(
+  playerX: number,
+  playerZ: number,
+  playerYaw: number,
+  attackerX: number,
+  attackerZ: number,
+): number {
+  const dx = attackerX - playerX;
+  const dz = attackerZ - playerZ;
+  if (dx * dx + dz * dz < 1e-6) return 180;
+  const fwd = dx * -Math.sin(playerYaw) + dz * -Math.cos(playerYaw);
+  const rgt = dx * Math.cos(playerYaw) + dz * -Math.sin(playerYaw);
+  const deg = ((Math.atan2(rgt, fwd) * 180) / Math.PI + 360) % 360;
+  return Number(deg.toFixed(1));
 }
 
 // ============================================================
@@ -3372,5 +3689,973 @@ export function resolveQuickMatchPairing(params: {
   };
 }
 
+// ============================================================
+// Offline Bot Modes: 1v1 Red Cage (First to 5), 2v2 & 4v4 Bots
+// ============================================================
+
+export interface BotMatchConfig {
+  id: BotMatchMode;
+  title: string;
+  shortLabel: string;
+  badgeText: string;
+  roomCode: string;
+  roomType: 'duel_1v1' | 'tdm';
+  teamSize: number;
+  allyBotCount: number;
+  enemyBotCount: number;
+  winTarget: number;
+  respawnDelaySec: number;
+  description: string;
+}
+
+export const BOT_MATCH_CONFIGS: Record<BotMatchMode, BotMatchConfig> = {
+  bot_1v1: {
+    id: 'bot_1v1',
+    title: '1v1 vs Bot',
+    shortLabel: '1v1 Bot',
+    badgeText: 'OFFLINE · RED CAGE · FIRST TO 5',
+    roomCode: 'BOT-1V1',
+    roomType: 'duel_1v1',
+    teamSize: 1,
+    allyBotCount: 0,
+    enemyBotCount: 1,
+    winTarget: DUEL_WIN_TARGET,
+    respawnDelaySec: 0,
+    description:
+      'Offline 1v1 Red Cage duel against a tactical AI rival. 5s cage lock, First to 5 Wins, Rematch & Lobby after match ends.',
+  },
+  bot_2v2: {
+    id: 'bot_2v2',
+    title: '2v2 vs Bots',
+    shortLabel: '2v2 Bots',
+    badgeText: 'OFFLINE · 2v2 SQUAD · FIRST TO 15',
+    roomCode: 'BOT-2V2',
+    roomType: 'tdm',
+    teamSize: 2,
+    allyBotCount: 1,
+    enemyBotCount: 2,
+    winTarget: 15,
+    respawnDelaySec: 3.0,
+    description:
+      'Team up offline with 1 allied tactical bot against 2 enemy bots in fast warehouse TDM action. First team to 15 kills wins!',
+  },
+  bot_4v4: {
+    id: 'bot_4v4',
+    title: '4v4 vs Bots',
+    shortLabel: '4v4 Bots',
+    badgeText: 'OFFLINE · 4v4 TDM · FIRST TO 25',
+    roomCode: 'BOT-4V4',
+    roomType: 'tdm',
+    teamSize: 4,
+    allyBotCount: 3,
+    enemyBotCount: 4,
+    winTarget: 25,
+    respawnDelaySec: 3.0,
+    description:
+      'Full 4v4 offline Warehouse TDM squad battle: You + 3 allied bots vs 4 enemy bots with nonstop gunfights. First to 25 kills wins!',
+  },
+  openstrike_foundry: {
+    id: 'openstrike_foundry',
+    title: 'OpenStrike: Foundry',
+    shortLabel: 'OpenStrike',
+    badgeText: 'OPENSTRIKE · FOUNDRY · 5v5 TACTICAL',
+    roomCode: 'OPENSTRIKE',
+    roomType: 'tdm',
+    teamSize: 5,
+    allyBotCount: 4,
+    enemyBotCount: 5,
+    winTarget: 25,
+    respawnDelaySec: 2.5,
+    description:
+      'Counter-Strike style 5v5 battle in the sunlit OpenStrike Foundry hall with wet concrete floor, skylights, gantry cover & LR-9 4x Sniper!',
+  },
+  opensf_desert_camp: {
+    id: 'opensf_desert_camp',
+    title: 'OpenSF: Desert Camp',
+    shortLabel: 'OpenSF Camp',
+    badgeText: 'SOLDIER FRONT · 5v5 C4 DEMOLITION',
+    roomCode: 'OPENSF-DC',
+    roomType: 'tdm',
+    teamSize: 5,
+    allyBotCount: 4,
+    enemyBotCount: 5,
+    winTarget: 25,
+    respawnDelaySec: 2.5,
+    description:
+      'Classic Soldier Front Legacy Desert Camp 5v5: Special Forces squads, military cargo truck courtyard, Plant C4 at Site A/B & FPP/TPP camera!',
+  },
+};
+
+export function isBotLobbyMode(mode: LobbyModeId): mode is BotMatchMode {
+  return (
+    mode === 'bot_1v1' ||
+    mode === 'bot_2v2' ||
+    mode === 'bot_4v4' ||
+    mode === 'openstrike_foundry' ||
+    mode === 'opensf_desert_camp'
+  );
+}
+
+export function getBotMatchConfig(mode: BotMatchMode): BotMatchConfig {
+  return BOT_MATCH_CONFIGS[mode];
+}
+
+export interface BotRosterEntry {
+  id: string;
+  name: string;
+  team: 'red' | 'blue';
+  characterId: LobbyCharacterId;
+  outfitId: OutfitId;
+  weaponId: WeaponId;
+  spawnIndex: number;
+  spawnX: number;
+  spawnZ: number;
+  spawnYaw: number;
+  aggression: number; // 0.7..1.2 tuning for varied tactical movement
+}
+
+const ALLY_BOT_PROFILES: ReadonlyArray<{
+  name: string;
+  characterId: LobbyCharacterId;
+  outfitId: OutfitId;
+  weaponId: WeaponId;
+  aggression: number;
+}> = [
+  { name: 'ARJUN_BOT', characterId: 'soldier_glb', outfitId: 'crimson_guard', weaponId: 'kriss', aggression: 1.05 },
+  { name: 'KABIR_BOT', characterId: 'diesel_fbx', outfitId: 'desert_storm', weaponId: 'mk_23', aggression: 0.92 },
+  { name: 'AARAV_BOT', characterId: 'soldier_glb', outfitId: 'urban_ops', weaponId: 'kriss', aggression: 1.12 },
+  { name: 'SHIVAM_SNIPER', characterId: 'soldier_glb', outfitId: 'crimson_guard', weaponId: 'lr9_marksman', aggression: 0.88 },
+];
+
+const ENEMY_BOT_PROFILES: ReadonlyArray<{
+  name: string;
+  characterId: LobbyCharacterId;
+  outfitId: OutfitId;
+  weaponId: WeaponId;
+  aggression: number;
+}> = [
+  { name: 'VIKRAM_BOT', characterId: 'soldier_glb', outfitId: 'cobalt_strike', weaponId: 'kriss', aggression: 1.08 },
+  { name: 'ROHAN_BOT', characterId: 'diesel_fbx', outfitId: 'urban_ops', weaponId: 'mk_23', aggression: 0.96 },
+  { name: 'DEV_BOT', characterId: 'soldier_glb', outfitId: 'desert_storm', weaponId: 'glock_17', aggression: 1.02 },
+  { name: 'NEEL_BOT', characterId: 'soldier_glb', outfitId: 'cobalt_strike', weaponId: 'kriss', aggression: 1.14 },
+  { name: 'RAVI_SNIPER', characterId: 'diesel_fbx', outfitId: 'cobalt_strike', weaponId: 'lr9_marksman', aggression: 0.9 },
+];
+
+export const BOT_RED_TEAM_SPAWNS: ReadonlyArray<{ x: number; z: number; yaw: number }> = [
+  { x: 0, z: 26, yaw: 0 },
+  { x: -7, z: 25, yaw: -0.1 },
+  { x: 7, z: 25, yaw: 0.1 },
+  { x: -13, z: 26, yaw: -0.2 },
+  { x: 13, z: 26, yaw: 0.2 },
+];
+
+export const BOT_BLUE_TEAM_SPAWNS: ReadonlyArray<{ x: number; z: number; yaw: number }> = [
+  { x: 0, z: -26, yaw: Math.PI },
+  { x: 7, z: -25, yaw: Math.PI - 0.1 },
+  { x: -7, z: -25, yaw: Math.PI + 0.1 },
+  { x: 13, z: -26, yaw: Math.PI - 0.2 },
+  { x: -13, z: -26, yaw: Math.PI + 0.2 },
+];
+
+export function getOfflineBotSpawn(
+  team: 'red' | 'blue',
+  slotIndex: number,
+  isDuel: boolean,
+): { x: number; z: number; yaw: number } {
+  if (isDuel) {
+    return team === 'red' ? { ...DUEL_RED_SPAWN } : { ...DUEL_BLUE_SPAWN };
+  }
+  const pool = team === 'red' ? BOT_RED_TEAM_SPAWNS : BOT_BLUE_TEAM_SPAWNS;
+  return { ...pool[Math.abs(slotIndex) % pool.length] };
+}
+
+/**
+ * Generates a balanced offline bot squad roster for 1v1, 2v2, or 4v4 modes.
+ * Player always occupies Red Slot 0 so allies join Red Slots 1..N and enemies occupy Blue Slots 0..M.
+ */
+const SF_ALLY_NAMES = ['DELTA_FORCE', 'SAS_GHOST', 'GSG9_VIPER', 'ROKMC_TIGER'];
+const SF_ENEMY_NAMES = ['SPETSNAZ_K', 'GIGN_HAWK', 'KSF_FALCON', 'SRG_REAPER', 'ARTC_BLADE'];
+
+export function createBotSquadRoster(mode: BotMatchMode): BotRosterEntry[] {
+  const cfg = BOT_MATCH_CONFIGS[mode];
+  const isDuel = cfg.roomType === 'duel_1v1';
+  const isOpenSf = mode === 'opensf_desert_camp';
+  const roster: BotRosterEntry[] = [];
+
+  for (let i = 0; i < cfg.allyBotCount; i++) {
+    const profile = ALLY_BOT_PROFILES[i % ALLY_BOT_PROFILES.length];
+    const spawnSlot = i + 1;
+    const sp = getOfflineBotSpawn('red', spawnSlot, false);
+    roster.push({
+      id: `bot_red_${i + 1}`,
+      name: isOpenSf ? SF_ALLY_NAMES[i % SF_ALLY_NAMES.length] : profile.name,
+      team: 'red',
+      characterId: profile.characterId,
+      outfitId: isOpenSf ? 'desert_storm' : profile.outfitId,
+      weaponId: profile.weaponId,
+      spawnIndex: spawnSlot,
+      spawnX: sp.x,
+      spawnZ: sp.z,
+      spawnYaw: sp.yaw,
+      aggression: profile.aggression,
+    });
+  }
+
+  for (let i = 0; i < cfg.enemyBotCount; i++) {
+    const profile = ENEMY_BOT_PROFILES[i % ENEMY_BOT_PROFILES.length];
+    const sp = getOfflineBotSpawn('blue', i, isDuel);
+    roster.push({
+      id: `bot_blue_${i + 1}`,
+      name: isOpenSf ? SF_ENEMY_NAMES[i % SF_ENEMY_NAMES.length] : profile.name,
+      team: 'blue',
+      characterId: profile.characterId,
+      outfitId: isOpenSf ? 'urban_ops' : profile.outfitId,
+      weaponId: profile.weaponId,
+      spawnIndex: i,
+      spawnX: sp.x,
+      spawnZ: sp.z,
+      spawnYaw: sp.yaw,
+      aggression: profile.aggression,
+    });
+  }
+
+  return roster;
+}
+
+export interface BotCombatantSnapshot {
+  id: string;
+  team: 'red' | 'blue';
+  x: number;
+  z: number;
+  alive: boolean;
+}
+
+export interface BotTacticalDecisionInput {
+  bot: {
+    id: string;
+    team: 'red' | 'blue';
+    x: number;
+    z: number;
+    yaw: number;
+    strafeDir: number; // -1 or 1
+    aggression: number;
+    fireCooldown: number;
+    weaponId: WeaponId;
+  };
+  targets: readonly BotCombatantSnapshot[];
+  lockedInCage: boolean;
+  dt: number;
+  hasLineOfSight?: boolean;
+  randomRoll?: number; // 0..1 deterministic hook for unit tests
+}
+
+export interface BotTacticalDecisionOutput {
+  targetId: string | null;
+  moveVx: number;
+  moveVz: number;
+  desiredYaw: number;
+  shouldFire: boolean;
+  hitConfirmed: boolean;
+  isHeadshot: boolean;
+  damage: number;
+  nextFireCooldown: number;
+  crouch: boolean;
+}
+
+/**
+ * Pure tactical FPS Bot AI brain:
+ * - Acquires nearest living opposing combatant (player or enemy bot)
+ * - Advances toward optimal mid-range combat distance (~9–15m), strafes laterally in gunfights
+ * - Respects Red Cage lock (stays inside cage, holds fire until cage opens)
+ * - Fires fair, readable tactical bursts with realistic hit probability based on distance
+ */
+export function stepBotTacticalDecision(
+  input: BotTacticalDecisionInput,
+): BotTacticalDecisionOutput {
+  const { bot, targets, lockedInCage, dt } = input;
+  const clampedDt = Math.max(0, Math.min(0.1, dt));
+  const nextCooldown = Math.max(0, bot.fireCooldown - clampedDt);
+
+  let nearest: BotCombatantSnapshot | null = null;
+  let nearestDist = Number.POSITIVE_INFINITY;
+  for (const t of targets) {
+    if (!t.alive || t.id === bot.id || t.team === bot.team) continue;
+    const d = Math.hypot(t.x - bot.x, t.z - bot.z);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearest = t;
+    }
+  }
+
+  if (!nearest) {
+    return {
+      targetId: null,
+      moveVx: 0,
+      moveVz: 0,
+      desiredYaw: bot.yaw,
+      shouldFire: false,
+      hitConfirmed: false,
+      isHeadshot: false,
+      damage: 0,
+      nextFireCooldown: nextCooldown,
+      crouch: false,
+    };
+  }
+
+  const dx = nearest.x - bot.x;
+  const dz = nearest.z - bot.z;
+  const dist = Math.max(0.001, nearestDist);
+  const dirX = dx / dist;
+  const dirZ = dz / dist;
+  // Engine yaw convention: forward = (-sin(yaw), -cos(yaw))
+  const desiredYaw = Math.atan2(-dx, -dz);
+
+  if (lockedInCage) {
+    return {
+      targetId: nearest.id,
+      moveVx: 0,
+      moveVz: 0,
+      desiredYaw,
+      shouldFire: false,
+      hitConfirmed: false,
+      isHeadshot: false,
+      damage: 0,
+      nextFireCooldown: Math.max(0.35, nextCooldown),
+      crouch: false,
+    };
+  }
+
+  const baseSpeed = 4.65 * Math.max(0.75, Math.min(1.25, bot.aggression));
+  const preferredMin = 8.0;
+  const preferredMax = 15.5;
+  const strafeSign = bot.strafeDir >= 0 ? 1 : -1;
+  // Perpendicular right vector to (dirX, dirZ)
+  const perpX = -dirZ * strafeSign;
+  const perpZ = dirX * strafeSign;
+
+  let forwardWeight = 0;
+  let strafeWeight = 0.72;
+  if (dist > preferredMax) {
+    forwardWeight = 0.95;
+    strafeWeight = 0.35;
+  } else if (dist < preferredMin) {
+    forwardWeight = -0.58;
+    strafeWeight = 0.85;
+  } else {
+    forwardWeight = 0.14;
+    strafeWeight = 0.92;
+  }
+
+  let vx = dirX * forwardWeight + perpX * strafeWeight;
+  let vz = dirZ * forwardWeight + perpZ * strafeWeight;
+  const vLen = Math.hypot(vx, vz);
+  if (vLen > 0.001) {
+    vx = (vx / vLen) * baseSpeed;
+    vz = (vz / vLen) * baseSpeed;
+  }
+
+  const los = input.hasLineOfSight ?? true;
+  const engageRange = 36;
+  const shouldFire = los && dist <= engageRange && nextCooldown <= 0;
+
+  let hitConfirmed = false;
+  let isHeadshot = false;
+  let damage = 0;
+  let resetCooldown = nextCooldown;
+
+  if (shouldFire) {
+    const roll = input.randomRoll ?? 0.5;
+    // Distance falloff accuracy: fair & fun (close ~52%, mid ~36%, far ~20%)
+    const hitChance = Math.max(0.18, Math.min(0.58, 0.56 - (dist / 42) * 0.34));
+    hitConfirmed = roll < hitChance;
+    isHeadshot = hitConfirmed && roll < hitChance * 0.22;
+    const baseDmg = bot.weaponId === 'mk_23' ? 17 : bot.weaponId === 'glock_17' ? 14 : 13;
+    damage = hitConfirmed ? (isHeadshot ? Math.round(baseDmg * 1.65) : baseDmg) : 0;
+    const baseInterval = bot.weaponId === 'kriss' ? 0.32 : bot.weaponId === 'glock_17' ? 0.48 : 0.62;
+    resetCooldown = baseInterval + (roll * 0.22);
+  }
+
+  return {
+    targetId: nearest.id,
+    moveVx: vx,
+    moveVz: vz,
+    desiredYaw,
+    shouldFire,
+    hitConfirmed,
+    isHeadshot,
+    damage,
+    nextFireCooldown: resetCooldown,
+    crouch: dist > 11 && dist < 21 && bot.strafeDir < 0,
+  };
+}
+
+// ============================================================
+// 3rd-Person Skeletal Combat Walk, Aim & Recoil Pose Kinematics
+// ============================================================
+
+export interface SoldierLocomotionPose {
+  strideBlend: number;
+  leftLegPitch: number;
+  rightLegPitch: number;
+  leftKneeBend: number;
+  rightKneeBend: number;
+  spinePitch: number;
+  chestYaw: number;
+  bodyBobY: number;
+  gunBobY: number;
+  gunRecoilZ: number;
+  gunRecoilPitch: number;
+  armAimPitchOffset: number;
+}
+
+/**
+ * Pure kinematic solver for 3rd-person Online Player & Offline Bot skeletal rigs.
+ * Guarantees natural opposite-phase leg strides, anatomically valid backward knee bends (>= 0),
+ * steady two-handed weapon-aim posture, and crisp recoil kick without T-pose drift.
+ */
+export function computeSoldierLocomotionPose(input: {
+  moveSpeed: number; // meters per second (0..9)
+  walkPhase: number;
+  pitch: number; // vertical aim pitch (-1.2..1.2)
+  crouch: boolean;
+  muzzleTimer: number; // > 0 right after firing
+  elapsedSec: number;
+}): SoldierLocomotionPose {
+  const safeSpeed = Number.isFinite(input.moveSpeed) ? Math.max(0, input.moveSpeed) : 0;
+  const strideBlend = Math.max(0, Math.min(1, safeSpeed / 4.2));
+  const phase = Number.isFinite(input.walkPhase) ? input.walkPhase : 0;
+  const sinP = Math.sin(phase);
+  const cosP = Math.cos(phase);
+
+  const legAmp = input.crouch ? 0.42 : 0.68;
+  const leftLegPitch = sinP * legAmp * strideBlend + 0;
+  const rightLegPitch = -sinP * legAmp * strideBlend + 0;
+
+  // Knees bend ONLY backward (>= 0): peak bend occurs while the leg swings forward
+  const baseKnee = input.crouch ? 0.58 : 0.08;
+  const leftKneeBend = baseKnee + Math.max(0, -cosP) * 0.62 * strideBlend;
+  const rightKneeBend = baseKnee + Math.max(0, cosP) * 0.62 * strideBlend;
+
+  const breath = Math.sin((Number.isFinite(input.elapsedSec) ? input.elapsedSec : 0) * 2.4) * 0.014;
+  const recoilNorm = Math.max(0, Math.min(1, (input.muzzleTimer || 0) / 0.085));
+  const clampedPitch = Math.max(-0.65, Math.min(0.65, Number.isFinite(input.pitch) ? input.pitch : 0));
+
+  return {
+    strideBlend,
+    leftLegPitch: Object.is(leftLegPitch, -0) ? 0 : leftLegPitch,
+    rightLegPitch: Object.is(rightLegPitch, -0) ? 0 : rightLegPitch,
+    leftKneeBend,
+    rightKneeBend,
+    spinePitch: (input.crouch ? 0.2 : 0.08 * strideBlend) + breath - recoilNorm * 0.06,
+    chestYaw: sinP * 0.14 * strideBlend + 0,
+    bodyBobY: Math.abs(sinP) * 0.052 * strideBlend - (input.crouch ? 0.24 : 0),
+    gunBobY: Math.sin(phase * 2) * 0.018 * strideBlend + breath * 0.5,
+    gunRecoilZ: recoilNorm * 0.065,
+    gunRecoilPitch: recoilNorm * 0.14,
+    armAimPitchOffset: clampedPitch * 0.55 - recoilNorm * 0.14,
+  };
+}
+
+// ============================================================
+// Weapon Skin Armory (Free Fire Evo / BGMI Mythic Finishes)
+// ============================================================
+
+export type WeaponSkinId =
+  | 'tactical_matte'
+  | 'cobra_evo'
+  | 'glacier_frost'
+  | 'pharaoh_gold'
+  | 'venom_viper'
+  | 'cyber_phantom';
+
+export interface WeaponSkinPreset {
+  id: WeaponSkinId;
+  label: string;
+  tier: 'Standard' | 'Epic' | 'Evo' | 'Mythic';
+  primaryHex: string;
+  accentHex: string;
+  emissiveHex: string;
+  emissiveIntensity: number;
+  metalness: number;
+  roughness: number;
+  tintStrength: number; // 0 = original GLTF albedo, > 0 blends metallic finish
+}
+
+export const WEAPON_SKIN_PRESETS: readonly WeaponSkinPreset[] = [
+  {
+    id: 'tactical_matte',
+    label: 'Tactical Matte',
+    tier: 'Standard',
+    primaryHex: '#3f4752',
+    accentHex: '#94a3b8',
+    emissiveHex: '#000000',
+    emissiveIntensity: 0,
+    metalness: 0.42,
+    roughness: 0.56,
+    tintStrength: 0,
+  },
+  {
+    id: 'cobra_evo',
+    label: 'Cobra Evo Crimson',
+    tier: 'Evo',
+    primaryHex: '#991b1b',
+    accentHex: '#ef4444',
+    emissiveHex: '#dc2626',
+    emissiveIntensity: 0.34,
+    metalness: 0.78,
+    roughness: 0.26,
+    tintStrength: 0.72,
+  },
+  {
+    id: 'glacier_frost',
+    label: 'Glacier Frost',
+    tier: 'Mythic',
+    primaryHex: '#7dd3fc',
+    accentHex: '#e0f2fe',
+    emissiveHex: '#38bdf8',
+    emissiveIntensity: 0.36,
+    metalness: 0.64,
+    roughness: 0.18,
+    tintStrength: 0.76,
+  },
+  {
+    id: 'pharaoh_gold',
+    label: 'Pharaoh X-Gold',
+    tier: 'Mythic',
+    primaryHex: '#eab308',
+    accentHex: '#fef08a',
+    emissiveHex: '#ca8a04',
+    emissiveIntensity: 0.28,
+    metalness: 0.92,
+    roughness: 0.2,
+    tintStrength: 0.78,
+  },
+  {
+    id: 'venom_viper',
+    label: 'Venom Viper',
+    tier: 'Epic',
+    primaryHex: '#15803d',
+    accentHex: '#4ade80',
+    emissiveHex: '#22c55e',
+    emissiveIntensity: 0.3,
+    metalness: 0.7,
+    roughness: 0.28,
+    tintStrength: 0.68,
+  },
+  {
+    id: 'cyber_phantom',
+    label: 'Cyber Phantom',
+    tier: 'Evo',
+    primaryHex: '#3730a3',
+    accentHex: '#818cf8',
+    emissiveHex: '#6366f1',
+    emissiveIntensity: 0.32,
+    metalness: 0.82,
+    roughness: 0.22,
+    tintStrength: 0.72,
+  },
+] as const;
+
+export function getWeaponSkinPreset(id: string | undefined): WeaponSkinPreset {
+  return WEAPON_SKIN_PRESETS.find((s) => s.id === id) ?? WEAPON_SKIN_PRESETS[0];
+}
+
+// ============================================================
+// Free Fire Deployable Gloo Wall Energy Shield
+// ============================================================
+
+export const GLOO_WALL_START_CHARGES = 2;
+export const GLOO_WALL_MAX_CHARGES = 3;
+export const GLOO_WALL_MAX_HP = 280;
+export const GLOO_WALL_LIFETIME_SEC = 22;
+export const GLOO_WALL_COOLDOWN_SEC = 1.25;
+export const GLOO_WALL_WIDTH = 3.2;
+export const GLOO_WALL_HEIGHT = 2.25;
+export const GLOO_WALL_THICKNESS = 0.55;
+
+export interface GlooWallLogicState {
+  id: number;
+  x: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  lifetimeLeft: number;
+  maxLifetime: number;
+  obstacleBox: BoxObstacle;
+}
+
+/**
+ * Computes a safe world position & axis-aligned blocking box for a Free Fire Gloo Wall
+ * deployed ~3.4m ahead of the player along their aim yaw, clamped inside arena bounds.
+ */
+export function computeGlooWallPlacement(input: {
+  id: number;
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  distance?: number;
+  arenaHalfX?: number;
+  arenaHalfZ?: number;
+}): GlooWallLogicState {
+  const dist = input.distance ?? 3.4;
+  const halfX = (input.arenaHalfX ?? ARENA_HALF_X) - 2.0;
+  const halfZ = (input.arenaHalfZ ?? ARENA_HALF_Z) - 2.0;
+  const forwardX = -Math.sin(input.playerYaw);
+  const forwardZ = -Math.cos(input.playerYaw);
+
+  const rawX = input.playerX + forwardX * dist;
+  const rawZ = input.playerZ + forwardZ * dist;
+  const x = Math.max(-halfX, Math.min(halfX, rawX));
+  const z = Math.max(-halfZ, Math.min(halfZ, rawZ));
+
+  // Rotate wall footprint extents into world AABB for fast collision & bullet blocking
+  const cos = Math.abs(Math.cos(input.playerYaw));
+  const sin = Math.abs(Math.sin(input.playerYaw));
+  const halfW = GLOO_WALL_WIDTH * 0.5;
+  const halfD = GLOO_WALL_THICKNESS * 0.5;
+  const extX = Math.max(0.45, halfW * cos + halfD * sin);
+  const extZ = Math.max(0.45, halfW * sin + halfD * cos);
+
+  return {
+    id: input.id,
+    x,
+    z,
+    yaw: input.playerYaw,
+    hp: GLOO_WALL_MAX_HP,
+    maxHp: GLOO_WALL_MAX_HP,
+    lifetimeLeft: GLOO_WALL_LIFETIME_SEC,
+    maxLifetime: GLOO_WALL_LIFETIME_SEC,
+    obstacleBox: {
+      minX: x - extX,
+      maxX: x + extX,
+      minZ: z - extZ,
+      maxZ: z + extZ,
+    },
+  };
+}
+
+export function damageGlooWall(
+  wall: GlooWallLogicState,
+  damage: number,
+): { destroyed: boolean; hpRatio: number } {
+  const dmg = Math.max(0, Number(damage) || 0);
+  wall.hp = Math.max(0, wall.hp - dmg);
+  return {
+    destroyed: wall.hp <= 0,
+    hpRatio: wall.hp / Math.max(1, wall.maxHp),
+  };
+}
+
+export function stepGlooWallLifetime(wall: GlooWallLogicState, dt: number): boolean {
+  wall.lifetimeLeft = Math.max(0, wall.lifetimeLeft - Math.max(0, dt));
+  return wall.lifetimeLeft <= 0 || wall.hp <= 0;
+}
+
+// ============================================================
+// BGMI Tactical Power Slide Kinematics
+// ============================================================
+
+export const TACTICAL_SLIDE_DURATION_SEC = 0.52;
+export const TACTICAL_SLIDE_COOLDOWN_SEC = 1.65;
+export const TACTICAL_SLIDE_SPEED = 11.6;
+
+export interface TacticalSlideState {
+  active: boolean;
+  timer: number;
+  cooldown: number;
+  dirX: number;
+  dirZ: number;
+}
+
+export function createInitialSlideState(): TacticalSlideState {
+  return {
+    active: false,
+    timer: 0,
+    cooldown: 0,
+    dirX: 0,
+    dirZ: -1,
+  };
+}
+
+/**
+ * Triggers a BGMI-style high-speed forward Tactical Slide when crouching while moving forward on ground.
+ */
+export function tryTriggerTacticalSlide(
+  state: TacticalSlideState,
+  params: {
+    onGround: boolean;
+    isMovingForward: boolean;
+    yaw: number;
+  },
+): boolean {
+  if (state.active || state.cooldown > 0 || !params.onGround || !params.isMovingForward) {
+    return false;
+  }
+  state.active = true;
+  state.timer = TACTICAL_SLIDE_DURATION_SEC;
+  state.cooldown = TACTICAL_SLIDE_COOLDOWN_SEC;
+  state.dirX = -Math.sin(params.yaw);
+  state.dirZ = -Math.cos(params.yaw);
+  return true;
+}
+
+export function stepTacticalSlide(
+  state: TacticalSlideState,
+  dt: number,
+): { active: boolean; speed: number; fovBoostDeg: number; cameraRollRad: number } {
+  const safeDt = Math.max(0, Math.min(0.1, dt));
+  if (state.cooldown > 0) {
+    state.cooldown = Math.max(0, state.cooldown - safeDt);
+  }
+  if (!state.active) {
+    return { active: false, speed: 0, fovBoostDeg: 0, cameraRollRad: 0 };
+  }
+  state.timer = Math.max(0, state.timer - safeDt);
+  if (state.timer <= 0) {
+    state.active = false;
+    return { active: false, speed: 0, fovBoostDeg: 0, cameraRollRad: 0 };
+  }
+  const t = state.timer / TACTICAL_SLIDE_DURATION_SEC; // 1 -> 0
+  // Smooth ease-out surge: fastest at launch, smoothly decelerates into tactical crouch
+  const speed = TACTICAL_SLIDE_SPEED * (0.48 + 0.52 * t);
+  const fovBoostDeg = 8.5 * Math.sin(t * Math.PI);
+  const cameraRollRad = -0.055 * Math.sin(t * Math.PI);
+  return { active: true, speed, fovBoostDeg, cameraRollRad };
+}
+
+// ============================================================
+// Killstreak Scorestreaks (UAV Radar Sweep & Combat Overdrive)
+// ============================================================
+
+export const UAV_KILL_THRESHOLD = 3;
+export const OVERDRIVE_KILL_THRESHOLD = 5;
+export const UAV_DURATION_SEC = 12;
+export const OVERDRIVE_DURATION_SEC = 10;
+
+export type ScorestreakType = 'none' | 'uav' | 'overdrive';
+
+export interface ScorestreakState {
+  points: number; // consecutive kills toward streak (0..5)
+  readyType: ScorestreakType;
+  uavActiveTimer: number;
+  overdriveActiveTimer: number;
+}
+
+export function createInitialScorestreakState(): ScorestreakState {
+  return {
+    points: 0,
+    readyType: 'none',
+    uavActiveTimer: 0,
+    overdriveActiveTimer: 0,
+  };
+}
+
+export function awardScorestreakKill(
+  state: ScorestreakState,
+): { unlocked: ScorestreakType | null } {
+  const prevReady = state.readyType;
+  state.points = Math.min(OVERDRIVE_KILL_THRESHOLD, state.points + 1);
+  if (state.points >= OVERDRIVE_KILL_THRESHOLD) {
+    state.readyType = 'overdrive';
+  } else if (state.points >= UAV_KILL_THRESHOLD) {
+    state.readyType = 'uav';
+  }
+  const unlocked = state.readyType !== prevReady && state.readyType !== 'none' ? state.readyType : null;
+  return { unlocked };
+}
+
+export function activateReadyScorestreak(
+  state: ScorestreakState,
+): { activated: ScorestreakType; healAmount: number; bonusGlooWalls: number } {
+  if (state.readyType === 'overdrive') {
+    state.points = 0;
+    state.readyType = 'none';
+    state.overdriveActiveTimer = OVERDRIVE_DURATION_SEC;
+    state.uavActiveTimer = Math.max(state.uavActiveTimer, UAV_DURATION_SEC * 0.75);
+    return { activated: 'overdrive', healAmount: 35, bonusGlooWalls: 1 };
+  }
+  if (state.readyType === 'uav') {
+    state.points = 0;
+    state.readyType = 'none';
+    state.uavActiveTimer = UAV_DURATION_SEC;
+    return { activated: 'uav', healAmount: 0, bonusGlooWalls: 0 };
+  }
+  return { activated: 'none', healAmount: 0, bonusGlooWalls: 0 };
+}
+
+export function stepScorestreakState(state: ScorestreakState, dt: number): void {
+  const safeDt = Math.max(0, Math.min(0.1, dt));
+  if (state.uavActiveTimer > 0) {
+    state.uavActiveTimer = Math.max(0, state.uavActiveTimer - safeDt);
+  }
+  if (state.overdriveActiveTimer > 0) {
+    state.overdriveActiveTimer = Math.max(0, state.overdriveActiveTimer - safeDt);
+  }
+}
+
+// ============================================================
+// OpenSF / Soldier Front Legacy: C4 Bomb Demolition & Gamepad Helpers
+// ============================================================
+
+export type BombSiteId = 'A' | 'B';
+export type BombPhase = 'carry' | 'planting' | 'planted' | 'detonated' | 'defused';
+
+export interface BombSitePoint {
+  id: BombSiteId;
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export const DESERT_CAMP_SITES: readonly BombSitePoint[] = [
+  { id: 'A', x: -16.5, z: -4.5, radius: 4.2 },
+  { id: 'B', x: 16.5, z: -4.5, radius: 4.2 },
+];
+
+export const BOMB_PLANT_DURATION_SEC = 2.4;
+export const BOMB_DEFUSE_DURATION_SEC = 3.0;
+export const BOMB_FUSE_DURATION_SEC = 25.0;
+export const BOMB_DETONATION_BONUS_SCORE = 5;
+
+export interface BombObjectiveState {
+  active: boolean;
+  phase: BombPhase;
+  plantedSite: BombSiteId | null;
+  nearbySite: BombSiteId | null;
+  plantProgress: number; // 0..1
+  defuseProgress: number; // 0..1
+  fuseLeft: number; // seconds
+  resetCooldown: number;
+}
+
+export function createInitialBombState(active: boolean): BombObjectiveState {
+  return {
+    active,
+    phase: 'carry',
+    plantedSite: null,
+    nearbySite: null,
+    plantProgress: 0,
+    defuseProgress: 0,
+    fuseLeft: BOMB_FUSE_DURATION_SEC,
+    resetCooldown: 0,
+  };
+}
+
+export function findNearbyBombSite(
+  x: number,
+  z: number,
+  sites: readonly BombSitePoint[] = DESERT_CAMP_SITES,
+): BombSiteId | null {
+  for (const s of sites) {
+    const dx = x - s.x;
+    const dz = z - s.z;
+    if (dx * dx + dz * dz <= s.radius * s.radius) {
+      return s.id;
+    }
+  }
+  return null;
+}
+
+export interface BombStepEvents {
+  justPlanted: BombSiteId | null;
+  justDetonated: BombSiteId | null;
+  justDefused: BombSiteId | null;
+  justReset: boolean;
+}
+
+export function stepBombObjective(
+  state: BombObjectiveState,
+  dt: number,
+  input: {
+    playerX: number;
+    playerZ: number;
+    playerAlive: boolean;
+    holdingPlant: boolean;
+    enemyDefusing: boolean;
+  },
+): BombStepEvents {
+  const events: BombStepEvents = {
+    justPlanted: null,
+    justDetonated: null,
+    justDefused: null,
+    justReset: false,
+  };
+  if (!state.active) return events;
+  const safeDt = Math.max(0, Math.min(0.1, dt));
+
+  state.nearbySite = input.playerAlive ? findNearbyBombSite(input.playerX, input.playerZ) : null;
+
+  if (state.phase === 'detonated' || state.phase === 'defused') {
+    state.resetCooldown = Math.max(0, state.resetCooldown - safeDt);
+    if (state.resetCooldown === 0) {
+      state.phase = 'carry';
+      state.plantedSite = null;
+      state.plantProgress = 0;
+      state.defuseProgress = 0;
+      state.fuseLeft = BOMB_FUSE_DURATION_SEC;
+      events.justReset = true;
+    }
+    return events;
+  }
+
+  if (state.phase === 'carry' || state.phase === 'planting') {
+    if (input.playerAlive && input.holdingPlant && state.nearbySite) {
+      state.phase = 'planting';
+      state.plantProgress = Math.min(1, state.plantProgress + safeDt / BOMB_PLANT_DURATION_SEC);
+      if (state.plantProgress >= 1) {
+        state.phase = 'planted';
+        state.plantedSite = state.nearbySite;
+        state.plantProgress = 0;
+        state.defuseProgress = 0;
+        state.fuseLeft = BOMB_FUSE_DURATION_SEC;
+        events.justPlanted = state.plantedSite;
+      }
+    } else {
+      state.phase = 'carry';
+      state.plantProgress = Math.max(0, state.plantProgress - safeDt * 1.8);
+    }
+    return events;
+  }
+
+  if (state.phase === 'planted') {
+    state.fuseLeft = Math.max(0, state.fuseLeft - safeDt);
+    if (input.enemyDefusing) {
+      state.defuseProgress = Math.min(1, state.defuseProgress + safeDt / BOMB_DEFUSE_DURATION_SEC);
+      if (state.defuseProgress >= 1) {
+        const site = state.plantedSite;
+        state.phase = 'defused';
+        state.defuseProgress = 0;
+        state.resetCooldown = 4.0;
+        events.justDefused = site;
+        return events;
+      }
+    } else {
+      state.defuseProgress = Math.max(0, state.defuseProgress - safeDt * 1.4);
+    }
+
+    if (state.fuseLeft <= 0) {
+      const site = state.plantedSite;
+      state.phase = 'detonated';
+      state.defuseProgress = 0;
+      state.resetCooldown = 4.5;
+      events.justDetonated = site;
+    }
+  }
+
+  return events;
+}
+
+/**
+ * OpenSF-style analog stick deadzone & response curve for Xbox / DualShock / DualSense controllers.
+ */
+export function applyGamepadDeadzone(value: number, deadzone = 0.16): number {
+  if (!Number.isFinite(value)) return 0;
+  const clamped = Math.max(-1, Math.min(1, value));
+  const abs = Math.abs(clamped);
+  if (abs <= deadzone) return 0;
+  const scaled = (abs - deadzone) / Math.max(0.01, 1 - deadzone);
+  return Math.sign(clamped) * Math.min(1, scaled * scaled * 0.45 + scaled * 0.55);
+}
 
 

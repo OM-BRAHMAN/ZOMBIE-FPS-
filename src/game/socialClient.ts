@@ -162,12 +162,29 @@ export class SocialClient {
       this.reconnectTimer = null;
     }
     if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onmessage = null;
+      old.onclose = null;
+      old.onerror = null;
       try {
-        this.ws.close(1000, 'social_disconnect');
+        if (old.readyState === WebSocket.OPEN) {
+          old.onopen = null;
+          old.close(1000, 'social_disconnect');
+        } else if (old.readyState === WebSocket.CONNECTING) {
+          old.onopen = () => {
+            try {
+              old.close(1000, 'social_disconnect');
+            } catch {
+              // Ignore close errors
+            }
+          };
+        } else {
+          old.onopen = null;
+        }
       } catch {
         // Ignore close errors
       }
-      this.ws = null;
     }
     this.callbacks.onConnectionChange(false);
   }

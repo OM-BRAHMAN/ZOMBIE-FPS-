@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BOT_MATCH_CONFIGS,
   computeRankTier,
   EMOTE_PRESETS,
+  getBotMatchConfig,
+  isBotLobbyMode,
   LOBBY_CHARACTERS,
   OUTFIT_PRESETS,
   sanitizePlayerName,
   WEAPON_CONFIGS,
+  WEAPON_SKIN_PRESETS,
+  type BotMatchMode,
   type CareerProfile,
   type EmoteId,
   type LobbyCharacterId,
@@ -13,6 +18,7 @@ import {
   type OutfitId,
   type QuickMatchMode,
   type WeaponId,
+  type WeaponSkinId,
 } from '../game/fpsRules';
 import type { ActiveEmoteHud } from '../game/fpsEngine';
 import modeThumbTdm from '../assets/images/mode_thumb_tdm_1796661143894.jpg';
@@ -36,6 +42,7 @@ interface BgmiLobbyProps {
   };
   onSelectMode: (mode: LobbyModeId) => void;
   onStartSelectedMode: () => void;
+  onStartOfflineBotMatch: (mode: BotMatchMode) => void;
   onStartQuickMatch: (mode: QuickMatchMode) => void;
   onCancelQuickMatch: () => void;
   onDeployQuickMatchNow: (mode: QuickMatchMode) => void;
@@ -48,6 +55,7 @@ interface BgmiLobbyProps {
   onSelectCharacter: (characterId: LobbyCharacterId) => void;
   onSelectOutfit: (outfitId: OutfitId) => void;
   onSelectPrimaryWeapon: (weaponId: WeaponId) => void;
+  onSelectWeaponSkin: (skinId: WeaponSkinId) => void;
   onUpdateCallsign: (nextName: string) => void;
   onRotateHero: (deltaRad: number) => void;
   onLinkGoogleAccount: () => void;
@@ -69,6 +77,7 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
   quickMatch,
   onSelectMode,
   onStartSelectedMode,
+  onStartOfflineBotMatch,
   onStartQuickMatch,
   onCancelQuickMatch,
   onDeployQuickMatchNow,
@@ -81,6 +90,7 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
   onSelectCharacter,
   onSelectOutfit,
   onSelectPrimaryWeapon,
+  onSelectWeaponSkin,
   onUpdateCallsign,
   onRotateHero,
   onLinkGoogleAccount,
@@ -182,8 +192,11 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
   };
 
   const isMpMode = selectedMode === 'multiplayer';
-  const currentThumb = isMpMode ? modeThumbTdm : modeThumbZombie;
-  const currentThumbFailed = isMpMode ? thumbFailed.tdm : thumbFailed.zombie;
+  const isSoloMode = selectedMode === 'solo';
+  const activeBotCfg = isBotLobbyMode(selectedMode) ? getBotMatchConfig(selectedMode) : null;
+  const usesTdmThumb = isMpMode || activeBotCfg !== null;
+  const currentThumb = usesTdmThumb ? modeThumbTdm : modeThumbZombie;
+  const currentThumbFailed = usesTdmThumb ? thumbFailed.tdm : thumbFailed.zombie;
 
   return (
     <div
@@ -361,7 +374,11 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
           style={{ backgroundColor: 'rgba(13, 17, 24, 0.84)' }}
         >
           <span className="text-stone-200 truncate">
-            {isMpMode ? `Room: ${activeRoomCode}` : 'Solo Squad · Ready'}
+            {activeBotCfg
+              ? `${activeBotCfg.title} · Offline`
+              : isMpMode
+                ? `Room: ${activeRoomCode}`
+                : 'Solo Squad · Ready'}
           </span>
           <button
             type="button"
@@ -387,12 +404,18 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
           {!currentThumbFailed && (
             <img
               src={currentThumb}
-              alt={isMpMode ? 'Online TDM Warehouse Arena' : 'Zombie Survival Sector'}
+              alt={
+                activeBotCfg
+                  ? `${activeBotCfg.title} Offline Arena`
+                  : isMpMode
+                    ? 'Online TDM Warehouse Arena'
+                    : 'Zombie Survival Sector'
+              }
               referrerPolicy="no-referrer"
               onError={() =>
                 setThumbFailed((prev) => ({
                   ...prev,
-                  [isMpMode ? 'tdm' : 'zombie']: true,
+                  [usesTdmThumb ? 'tdm' : 'zombie']: true,
                 }))
               }
               className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
@@ -409,7 +432,11 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
           <div className="relative z-10 h-full px-3 py-2 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <span className="font-hud-mono text-[9px] lg:text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                {isMpMode ? 'ONLINE · CROSS-CITY' : 'SOLO · UNDEAD WAVES'}
+                {activeBotCfg
+                  ? activeBotCfg.badgeText
+                  : isMpMode
+                    ? 'ONLINE · CROSS-CITY'
+                    : 'SOLO · UNDEAD WAVES'}
               </span>
               <span className="font-hud-mono text-[9px] uppercase text-white/85">
                 Change ▾
@@ -420,10 +447,16 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
                 data-testid="lobby-selected-mode-title"
                 className="font-display text-sm lg:text-lg font-bold uppercase tracking-wider text-white leading-tight hud-text-shadow"
               >
-                {isMpMode ? 'TDM Warehouse' : 'Zombie Survival'}
+                {activeBotCfg ? activeBotCfg.title : isMpMode ? 'TDM Warehouse' : 'Zombie Survival'}
               </div>
               <div className="font-hud-mono text-[9px] lg:text-[11px] text-stone-200/90 truncate">
-                {isMpMode ? 'Team Red vs Blue · Live PvP' : 'Monster_001 Boss · Loot Drops'}
+                {activeBotCfg
+                  ? activeBotCfg.roomType === 'duel_1v1'
+                    ? 'Red Cage · First to 5 Wins'
+                    : `${activeBotCfg.teamSize}v${activeBotCfg.teamSize} Squad TDM · First to ${activeBotCfg.winTarget}`
+                  : isMpMode
+                    ? 'Team Red vs Blue · Live PvP'
+                    : 'Monster_001 Boss · Loot Drops'}
               </div>
             </div>
           </div>
@@ -472,7 +505,11 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
         >
           <span>START</span>
           <span className="font-hud-mono text-[9px] lg:text-[10px] font-bold tracking-[0.16em] text-stone-900/85 mt-0.5">
-            {isMpMode ? `DEPLOY ${activeRoomCode}` : 'MAIN MAP · ZOMBIE MODE'}
+            {activeBotCfg
+              ? `PLAY OFFLINE · ${activeBotCfg.roomCode}`
+              : isMpMode
+                ? `DEPLOY ${activeRoomCode}`
+                : 'MAIN MAP · ZOMBIE MODE'}
           </span>
         </button>
       </div>
@@ -558,7 +595,7 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
               className="font-hud-mono text-[9px] mt-0.5 truncate"
               style={{ color: drawer === 'mode' ? '#1c1917' : '#cbd5e1' }}
             >
-              TDM / Zombies
+              TDM / Bots / Zombies
             </div>
           </div>
           <svg viewBox="0 0 24 24" className="w-4 h-4 lg:w-5 lg:h-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -837,7 +874,7 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
                 }}
                 className="group relative overflow-hidden border-2 text-left transition-all"
                 style={{
-                  borderColor: !isMpMode ? '#f59e0b' : 'rgba(255, 255, 255, 0.16)',
+                  borderColor: isSoloMode ? '#f59e0b' : 'rgba(255, 255, 255, 0.16)',
                   backgroundColor: '#10151e',
                 }}
               >
@@ -858,7 +895,7 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
                         'linear-gradient(180deg, rgba(8,11,16,0.1) 0%, rgba(8,11,16,0.92) 100%)',
                     }}
                   />
-                  {!isMpMode && (
+                  {isSoloMode && (
                     <span className="absolute top-2.5 right-2.5 px-2 py-0.5 bg-amber-500 text-stone-950 font-hud-mono text-[10px] font-extrabold uppercase">
                       Selected
                     </span>
@@ -878,6 +915,99 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
               </button>
             </div>
 
+            {/* OFFLINE BOT MODES (1v1 Red Cage 5-Win · 2v2 Squad · 4v4 Warehouse TDM — Zero Internet Needed) */}
+            <div className="mb-4">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="font-hud-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-cyan-300">
+                  OFFLINE BOT ARENAS · NO INTERNET REQUIRED
+                </div>
+                <span className="font-hud-mono text-[10px] text-stone-400 uppercase">
+                  1v1 · 2v2 · 4v4 · OpenStrike · OpenSF
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {Object.values(BOT_MATCH_CONFIGS).map((cfg) => {
+                  const isSelected = selectedMode === cfg.id;
+                  const slug = cfg.id.replace(/_/g, '-');
+                  const accent =
+                    cfg.id === 'bot_1v1'
+                      ? '#ef4444'
+                      : cfg.id === 'bot_2v2'
+                        ? '#38bdf8'
+                        : cfg.id === 'openstrike_foundry'
+                          ? '#f59e0b'
+                          : cfg.id === 'opensf_desert_camp'
+                            ? '#eab308'
+                            : '#22c55e';
+                  return (
+                    <div
+                      key={cfg.id}
+                      data-testid={`mode-card-${slug}`}
+                      className="border-2 p-3 flex flex-col justify-between gap-2.5 transition-all"
+                      style={{
+                        borderColor: isSelected ? '#f59e0b' : 'rgba(255, 255, 255, 0.16)',
+                        background:
+                          cfg.id === 'bot_1v1'
+                            ? 'linear-gradient(150deg, rgba(69, 10, 10, 0.72) 0%, rgba(16, 21, 30, 0.96) 100%)'
+                            : cfg.id === 'bot_2v2'
+                              ? 'linear-gradient(150deg, rgba(8, 47, 73, 0.72) 0%, rgba(16, 21, 30, 0.96) 100%)'
+                              : cfg.id === 'openstrike_foundry'
+                                ? 'linear-gradient(150deg, rgba(120, 53, 15, 0.78) 0%, rgba(16, 21, 30, 0.96) 100%)'
+                                : cfg.id === 'opensf_desert_camp'
+                                  ? 'linear-gradient(150deg, rgba(161, 98, 7, 0.76) 0%, rgba(28, 22, 16, 0.96) 100%)'
+                                  : 'linear-gradient(150deg, rgba(6, 78, 59, 0.68) 0%, rgba(16, 21, 30, 0.96) 100%)',
+                      }}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            className="font-hud-mono text-[9px] font-extrabold uppercase tracking-wider"
+                            style={{ color: accent }}
+                          >
+                            {cfg.badgeText}
+                          </span>
+                          {isSelected && (
+                            <span className="px-1.5 py-0.5 bg-amber-500 text-stone-950 font-hud-mono text-[9px] font-extrabold uppercase">
+                              Selected
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-display text-base font-extrabold uppercase tracking-wide text-white mt-1">
+                          {cfg.title}
+                        </div>
+                        <p className="text-[11px] text-stone-300 mt-1 leading-snug">
+                          {cfg.description}
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          data-testid={`btn-select-${slug}`}
+                          onClick={() => {
+                            onSelectMode(cfg.id);
+                          }}
+                          className="tactical-btn py-1.5 px-2 bg-stone-800/90 hover:bg-stone-700 border border-white/20 text-stone-100 font-display text-[10px] font-bold uppercase tracking-wider"
+                        >
+                          {isSelected ? 'Selected' : 'Select'}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`btn-play-${slug}`}
+                          onClick={() => {
+                            setDrawer('none');
+                            onStartOfflineBotMatch(cfg.id);
+                          }}
+                          className="tactical-btn py-1.5 px-2 bg-amber-500 hover:bg-amber-400 text-stone-950 font-display text-[10px] font-extrabold uppercase tracking-wider"
+                        >
+                          Play Now
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* 1v1 RED CAGE (5 ROUNDS) FEATURED BANNER CARD */}
             <button
               type="button"
@@ -894,17 +1024,17 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
             >
               <div>
                 <div className="font-hud-mono text-[10px] font-extrabold uppercase tracking-[0.2em] text-red-400">
-                  NEW · 1v1 CHALLENGE · 5 ROUNDS · LOBBY OUTFITS SYNCED
+                  ONLINE · 1v1 CHALLENGE · FIRST TO 5 WINS · LOBBY OUTFITS SYNCED
                 </div>
                 <div className="font-display text-lg font-extrabold uppercase tracking-wider text-white mt-0.5">
-                  1v1 Red Cage Duel Arena
+                  Online 1v1 Red Cage Duel Arena
                 </div>
                 <p className="text-xs text-stone-300 mt-0.5">
                   Locked inside glowing Red Cages for 5s, cages drop, kill wins the round (1-0) with animated score &amp; victory celebration!
                 </p>
               </div>
               <span className="tactical-btn px-4 py-2 bg-red-600 text-white font-display text-xs font-extrabold uppercase tracking-wider shrink-0">
-                Launch 1v1 Cage
+                Online 1v1 Cage
               </span>
             </button>
 
@@ -1045,68 +1175,135 @@ export const BgmiLobby: React.FC<BgmiLobbyProps> = ({
                 );
               })
             ) : inventoryTab === 'weapons' ? (
-              WEAPON_CONFIGS.map((w) => {
-                const equipped = career.primaryWeapon === w.id;
-                const dmgPct = Math.min(100, Math.round((w.damage / 50) * 100));
-                const rpmPct = Math.min(100, Math.round(((1 / w.shotCooldown) / 11) * 100));
-                const capPct = Math.min(100, Math.round((w.maxBullets / 36) * 100));
-                return (
-                  <button
-                    key={w.id}
-                    type="button"
-                    data-testid={`armory-weapon-${w.id}`}
-                    onClick={() => onSelectPrimaryWeapon(w.id)}
-                    className="w-full p-3 border text-left transition-colors"
-                    style={{
-                      backgroundColor: equipped
-                        ? 'rgba(245, 158, 11, 0.14)'
-                        : 'rgba(255, 255, 255, 0.03)',
-                      borderColor: equipped ? '#f59e0b' : 'rgba(255, 255, 255, 0.12)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <div>
-                        <span className="font-display text-sm font-bold uppercase tracking-wider text-white">
-                          {w.label}
-                        </span>
-                        <span className="ml-2 font-hud-mono text-[10px] text-stone-400">
-                          {w.role}
-                        </span>
-                      </div>
-                      <span
-                        className="font-hud-mono text-[10px] font-bold uppercase"
-                        style={{ color: equipped ? '#fbbf24' : '#94a3b8' }}
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  {WEAPON_CONFIGS.map((w) => {
+                    const equipped = career.primaryWeapon === w.id;
+                    const dmgPct = Math.min(100, Math.round((w.damage / 90) * 100));
+                    const rpmPct = Math.min(100, Math.round(((1 / w.shotCooldown) / 11) * 100));
+                    const capPct = Math.min(100, Math.round((w.maxBullets / 36) * 100));
+                    return (
+                      <button
+                        key={w.id}
+                        type="button"
+                        data-testid={`armory-weapon-${w.id}`}
+                        onClick={() => onSelectPrimaryWeapon(w.id)}
+                        className="w-full p-3 border text-left transition-colors"
+                        style={{
+                          backgroundColor: equipped
+                            ? 'rgba(245, 158, 11, 0.14)'
+                            : 'rgba(255, 255, 255, 0.03)',
+                          borderColor: equipped ? '#f59e0b' : 'rgba(255, 255, 255, 0.12)',
+                        }}
                       >
-                        {equipped ? 'Equipped' : 'Equip'}
-                      </span>
-                    </div>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <div>
+                            <span className="font-display text-sm font-bold uppercase tracking-wider text-white">
+                              {w.label}
+                            </span>
+                            <span className="ml-2 font-hud-mono text-[10px] text-stone-400">
+                              {w.role}
+                            </span>
+                          </div>
+                          <span
+                            className="font-hud-mono text-[10px] font-bold uppercase"
+                            style={{ color: equipped ? '#fbbf24' : '#94a3b8' }}
+                          >
+                            {equipped ? 'Equipped' : 'Equip'}
+                          </span>
+                        </div>
 
-                    <div className="space-y-1.5 font-hud-mono text-[10px] text-stone-300">
-                      <div className="flex items-center gap-2">
-                        <span className="w-12 text-stone-400">DMG</span>
-                        <div className="flex-1 h-1.5 bg-stone-900 overflow-hidden">
-                          <div className="h-full bg-amber-400" style={{ width: `${dmgPct}%` }} />
+                        <div className="space-y-1.5 font-hud-mono text-[10px] text-stone-300">
+                          <div className="flex items-center gap-2">
+                            <span className="w-12 text-stone-400">DMG</span>
+                            <div className="flex-1 h-1.5 bg-stone-900 overflow-hidden">
+                              <div className="h-full bg-amber-400" style={{ width: `${dmgPct}%` }} />
+                            </div>
+                            <span className="w-7 text-right">{w.damage}</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="w-12 text-stone-400">FIRE</span>
+                            <div className="flex-1 h-1.5 bg-stone-900 overflow-hidden">
+                              <div className="h-full bg-emerald-400" style={{ width: `${rpmPct}%` }} />
+                            </div>
+                            <span className="w-7 text-right">{Math.round(1 / w.shotCooldown)}/s</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="w-12 text-stone-400">MAG</span>
+                            <div className="flex-1 h-1.5 bg-stone-900 overflow-hidden">
+                              <div className="h-full bg-sky-400" style={{ width: `${capPct}%` }} />
+                            </div>
+                            <span className="w-7 text-right">{w.maxBullets}</span>
+                          </div>
                         </div>
-                        <span className="w-7 text-right">{w.damage}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-12 text-stone-400">FIRE</span>
-                        <div className="flex-1 h-1.5 bg-stone-900 overflow-hidden">
-                          <div className="h-full bg-emerald-400" style={{ width: `${rpmPct}%` }} />
-                        </div>
-                        <span className="w-7 text-right">{Math.round(1 / w.shotCooldown)}/s</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-12 text-stone-400">MAG</span>
-                        <div className="flex-1 h-1.5 bg-stone-900 overflow-hidden">
-                          <div className="h-full bg-sky-400" style={{ width: `${capPct}%` }} />
-                        </div>
-                        <span className="w-7 text-right">{w.maxBullets}</span>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Evo & Mythic 3D Weapon Skins */}
+                <div
+                  data-testid="armory-weapon-skins-section"
+                  className="pt-2.5 border-t border-white/12 space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-display text-xs font-bold uppercase tracking-wider text-amber-300">
+                      Evo &amp; Mythic Weapon Finishes
+                    </span>
+                    <span className="font-hud-mono text-[10px] text-stone-400">
+                      Live 3D Finish
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {WEAPON_SKIN_PRESETS.map((skin) => {
+                      const active = career.weaponSkinId === skin.id;
+                      const tierColor =
+                        skin.tier === 'Mythic'
+                          ? '#facc15'
+                          : skin.tier === 'Evo'
+                            ? '#f87171'
+                            : skin.tier === 'Epic'
+                              ? '#4ade80'
+                              : '#94a3b8';
+                      return (
+                        <button
+                          key={skin.id}
+                          type="button"
+                          data-testid={`armory-skin-${skin.id}`}
+                          aria-pressed={active}
+                          onClick={() => onSelectWeaponSkin(skin.id)}
+                          className="p-2 border text-left transition-colors flex items-center gap-2"
+                          style={{
+                            backgroundColor: active
+                              ? 'rgba(245, 158, 11, 0.16)'
+                              : 'rgba(255, 255, 255, 0.03)',
+                            borderColor: active ? '#f59e0b' : 'rgba(255, 255, 255, 0.14)',
+                          }}
+                        >
+                          <span
+                            className="w-6 h-6 shrink-0 border border-white/30"
+                            style={{
+                              background: `linear-gradient(135deg, ${skin.primaryHex} 0%, ${skin.accentHex} 100%)`,
+                            }}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-display text-[11px] font-bold uppercase tracking-wide text-white truncate">
+                              {skin.label}
+                            </div>
+                            <div
+                              className="font-hud-mono text-[9px] font-bold uppercase"
+                              style={{ color: active ? '#fde047' : tierColor }}
+                            >
+                              {active ? 'Equipped' : skin.tier}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
             ) : (
               OUTFIT_PRESETS.map((outfit) => {
                 const equipped = career.outfitId === outfit.id;

@@ -471,8 +471,24 @@ export class MultiplayerClient {
     if (this.ws) {
       const old = this.ws;
       this.ws = null;
+      old.onmessage = null;
+      old.onclose = null;
+      old.onerror = null;
       try {
-        old.close();
+        if (old.readyState === WebSocket.OPEN) {
+          old.onopen = null;
+          old.close(1000, 'client_disconnect');
+        } else if (old.readyState === WebSocket.CONNECTING) {
+          old.onopen = () => {
+            try {
+              old.close(1000, 'client_disconnect');
+            } catch {
+              // Ignore
+            }
+          };
+        } else {
+          old.onopen = null;
+        }
       } catch {
         // Ignore
       }

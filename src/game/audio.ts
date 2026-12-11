@@ -1,12 +1,18 @@
 import {
   clampAudioMix,
+  clampHitFeedback,
   computeEffectiveBusGain,
   DEFAULT_AUDIO_MIX,
   DEFAULT_HIT_FEEDBACK,
   sanitizeHeadshotSoundId,
+  sanitizeHitmarkerSoundId,
+  selectPreferredFemaleVoiceName,
   WEAPON_CONFIGS,
   type AudioMixSettings,
   type HeadshotSoundId,
+  type HitFeedbackSettings,
+  type HitmarkerSoundId,
+  type KillCalloutId,
   type WeaponId,
 } from './fpsRules';
 
@@ -20,7 +26,8 @@ export class FpsAudioEngine {
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Set<string>();
   private mix: AudioMixSettings = { ...DEFAULT_AUDIO_MIX };
-  private headshotSound: HeadshotSoundId = DEFAULT_HIT_FEEDBACK.headshotSound;
+  private hitFeedback: HitFeedbackSettings = { ...DEFAULT_HIT_FEEDBACK };
+  private userUnlocked = false;
 
   private musicActive = false;
   private musicTimerId: number | null = null;
@@ -44,6 +51,9 @@ export class FpsAudioEngine {
   public setMix(next: Partial<AudioMixSettings>): void {
     this.mix = clampAudioMix({ ...this.mix, ...next });
     this.applyBusGains();
+    if (this.mix.muted) {
+      this.cancelSpeechAnnouncer();
+    }
     if (this.mix.muted || this.mix.musicVolume <= 0) {
       this.stopMusicLoop();
     } else if (this.musicActive && this.ctx && this.ctx.state === 'running') {
@@ -51,19 +61,36 @@ export class FpsAudioEngine {
     }
   }
 
+  public setHitFeedback(settings: Partial<HitFeedbackSettings>): void {
+    this.hitFeedback = clampHitFeedback({ ...this.hitFeedback, ...settings });
+  }
+
   public setHeadshotSound(id: HeadshotSoundId): void {
-    this.headshotSound = sanitizeHeadshotSoundId(id);
+    this.hitFeedback = { ...this.hitFeedback, headshotSound: sanitizeHeadshotSoundId(id) };
+  }
+
+  public playHitmarkerPreview(id?: HitmarkerSoundId): void {
+    this.userUnlocked = true;
+    const soundId = id ? sanitizeHitmarkerSoundId(id) : this.hitFeedback.hitmarkerSound;
+    this.ensureContext(true);
+    this.playBodyHitmarkerPreset(soundId, false, this.hitFeedback.hitAudioVolume);
   }
 
   public playHeadshotPreview(id?: HeadshotSoundId): void {
-    const soundId = id ? sanitizeHeadshotSoundId(id) : this.headshotSound;
+    this.userUnlocked = true;
+    const soundId = id ? sanitizeHeadshotSoundId(id) : this.hitFeedback.headshotSound;
     this.ensureContext(true);
     if (soundId === 'silent') {
-      // Subtle body thump preview when Visual Only is selected
-      this.playZombieHit(false);
+      this.playBodyHitmarkerPreset(this.hitFeedback.hitmarkerSound, true, this.hitFeedback.hitAudioVolume);
       return;
     }
-    this.playZombieHitWithPreset(true, soundId);
+    this.playHeadshotChimePreset(soundId, this.hitFeedback.hitAudioVolume);
+  }
+
+  public playAnnouncerPreview(): void {
+    this.userUnlocked = true;
+    this.ensureContext(true);
+    this.playKillAnnouncer('first_blood', 'First Blood!', true);
   }
 
   public setMusicActive(active: boolean): void {
@@ -91,10 +118,21 @@ export class FpsAudioEngine {
     }
   }
 
+  private hasUserGesture(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    const ua = (navigator as Navigator & { userActivation?: { hasBeenActive: boolean } }).userActivation;
+    if (ua && typeof ua.hasBeenActive === 'boolean') {
+      return ua.hasBeenActive;
+    }
+    return true;
+  }
+
   private ensureContext(allowWhenMuted = false): AudioContext | null {
-    if (!allowWhenMuted && this.mix.muted) return null;
+    if (!allowWhenMuted && (this.mix.muted || !this.userUnlocked)) return null;
     if (typeof window === 'undefined') return null;
+    const canActivate = this.hasUserGesture();
     if (!this.ctx) {
+      if (!canActivate) return null;
       const Ctx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -107,7 +145,7 @@ export class FpsAudioEngine {
         this.applyBusGains();
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state === 'suspended' && this.userUnlocked && canActivate) {
       void this.ctx
         .resume()
         .then(() => {
@@ -122,17 +160,19 @@ export class FpsAudioEngine {
   }
 
   private getSfxTarget(): { ctx: AudioContext; bus: GainNode } | null {
-    if (this.mix.muted || this.mix.sfxVolume <= 0) return null;
+    if (this.mix.muted || this.mix.sfxVolume <= 0 || !this.userUnlocked) return null;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxBus) return null;
     return { ctx, bus: this.sfxBus };
   }
 
   public unlockAndPreload(): void {
+    if (!this.hasUserGesture()) return;
+    this.userUnlocked = true;
     const ctx = this.ensureContext(true);
     if (!ctx) return;
     this.applyBusGains();
-    if (this.musicActive && !this.mix.muted && this.mix.musicVolume > 0) {
+    if (this.musicActive && !this.mix.muted && this.mix.musicVolume > 0 && ctx.state === 'running') {
       this.startMusicLoop();
     }
     const urls: string[] = [
@@ -142,6 +182,7 @@ export class FpsAudioEngine {
       '/assets/audios/character/footsteep/concrete/0.ogg',
       '/assets/audios/character/footsteep/concrete/1.ogg',
       '/assets/audios/character/footsteep/concrete/2.ogg',
+      '/assets/audios/weapons/lr9_marksman/bolt.ogg',
     ];
     for (const w of WEAPON_CONFIGS) {
       urls.push(w.shootAudioUrl, w.reloadAudioUrl, w.drawAudioUrl, w.outAudioUrl);
@@ -255,13 +296,16 @@ export class FpsAudioEngine {
     const nowMs = performance.now();
     if (nowMs - this.lastPreviewMs < 140) return;
     this.lastPreviewMs = nowMs;
+    if (this.hasUserGesture()) {
+      this.userUnlocked = true;
+    }
     this.synthClick(660, 0.045);
   }
 
   private async loadBuffer(url: string): Promise<AudioBuffer | null> {
     if (this.buffers.has(url)) return this.buffers.get(url) ?? null;
     if (this.loading.has(url)) return null;
-    const ctx = this.ensureContext(true);
+    const ctx = this.ctx;
     if (!ctx) return null;
     this.loading.add(url);
     try {
@@ -303,8 +347,22 @@ export class FpsAudioEngine {
 
   public playShoot(weaponId: WeaponId): void {
     const cfg = WEAPON_CONFIGS.find((w) => w.id === weaponId) ?? WEAPON_CONFIGS[0];
-    if (this.playUrl(cfg.shootAudioUrl, 0.72, 0.92, 1.08)) return;
-    this.synthShot(weaponId === 'kriss' ? 210 : weaponId === 'mk_23' ? 135 : 165);
+    const played = this.playUrl(cfg.shootAudioUrl, weaponId === 'lr9_marksman' ? 0.82 : 0.72, 0.92, 1.08);
+    if (weaponId === 'lr9_marksman') {
+      window.setTimeout(() => {
+        this.playUrl('/assets/audios/weapons/lr9_marksman/bolt.ogg', 0.56, 0.96, 1.04);
+      }, 260);
+    }
+    if (played) return;
+    this.synthShot(
+      weaponId === 'lr9_marksman'
+        ? 92
+        : weaponId === 'kriss'
+          ? 210
+          : weaponId === 'mk_23'
+            ? 135
+            : 165,
+    );
   }
 
   public playEmpty(weaponId: WeaponId): void {
@@ -349,29 +407,140 @@ export class FpsAudioEngine {
   }
 
   public playZombieHit(headshot: boolean): void {
-    this.playZombieHitWithPreset(headshot, this.headshotSound);
+    const vol = this.hitFeedback.hitAudioVolume;
+    if (this.hitFeedback.hitmarkerSoundEnabled) {
+      this.playBodyHitmarkerPreset(this.hitFeedback.hitmarkerSound, headshot, vol);
+    }
+    if (headshot && this.hitFeedback.headshotChimeEnabled && this.hitFeedback.headshotSound !== 'silent') {
+      this.playHeadshotChimePreset(this.hitFeedback.headshotSound, vol);
+    }
   }
 
-  private playZombieHitWithPreset(headshot: boolean, preset: HeadshotSoundId): void {
+  private playBodyHitmarkerPreset(
+    preset: HitmarkerSoundId,
+    isHeadshot: boolean,
+    volumeMult = 1.0,
+  ): void {
     const target = this.getSfxTarget();
     if (!target) return;
     const { ctx, bus } = target;
     const now = ctx.currentTime;
+    const v = Math.max(0.2, Math.min(1.5, volumeMult));
 
-    // Base impact thud
+    if (preset === 'tactical_snap') {
+      // Crisp Free Fire style high-snap transient + short mid click
+      const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * 0.045));
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.2);
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(isHeadshot ? 3200 : 2550, now);
+      filter.Q.value = 1.6;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.32 * v, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+      noise.connect(filter);
+      filter.connect(ng);
+      ng.connect(bus);
+      noise.start(now);
+
+      const tick = ctx.createOscillator();
+      const tg = ctx.createGain();
+      tick.type = 'triangle';
+      tick.frequency.setValueAtTime(isHeadshot ? 980 : 760, now);
+      tick.frequency.exponentialRampToValueAtTime(220, now + 0.045);
+      tg.gain.setValueAtTime(0.18 * v, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+      tick.connect(tg);
+      tg.connect(bus);
+      tick.start(now);
+      tick.stop(now + 0.055);
+      return;
+    }
+
+    if (preset === 'heavy_thud') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(isHeadshot ? 210 : 155, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.095);
+      gain.gain.setValueAtTime(0.34 * v, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(gain);
+      gain.connect(bus);
+      osc.start(now);
+      osc.stop(now + 0.105);
+      return;
+    }
+
+    if (preset === 'steel_click') {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'square';
+      o.frequency.setValueAtTime(isHeadshot ? 1760 : 1420, now);
+      o.frequency.exponentialRampToValueAtTime(680, now + 0.036);
+      g.gain.setValueAtTime(0.14 * v, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+      o.connect(g);
+      g.connect(bus);
+      o.start(now);
+      o.stop(now + 0.045);
+      return;
+    }
+
+    if (preset === 'crisp_pop') {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(isHeadshot ? 840 : 620, now);
+      o.frequency.exponentialRampToValueAtTime(190, now + 0.05);
+      g.gain.setValueAtTime(0.26 * v, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+      o.connect(g);
+      g.connect(bus);
+      o.start(now);
+      o.stop(now + 0.06);
+      return;
+    }
+
+    // Default: classic_tick (signature BGMI/CoD crisp hitmarker tick + subtle thud)
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(headshot ? 320 : 185, now);
-    osc.frequency.exponentialRampToValueAtTime(55, now + 0.08);
-    gain.gain.setValueAtTime(headshot ? 0.28 : 0.2, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.frequency.setValueAtTime(isHeadshot ? 360 : 220, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.065);
+    gain.gain.setValueAtTime((isHeadshot ? 0.24 : 0.2) * v, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
     osc.connect(gain);
     gain.connect(bus);
     osc.start(now);
-    osc.stop(now + 0.09);
+    osc.stop(now + 0.08);
 
-    if (!headshot || preset === 'silent') return;
+    const click = ctx.createOscillator();
+    const cg = ctx.createGain();
+    click.type = 'sine';
+    click.frequency.setValueAtTime(1650, now);
+    click.frequency.exponentialRampToValueAtTime(920, now + 0.028);
+    cg.gain.setValueAtTime(0.14 * v, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    click.connect(cg);
+    cg.connect(bus);
+    click.start(now);
+    click.stop(now + 0.036);
+  }
+
+  private playHeadshotChimePreset(preset: HeadshotSoundId, volumeMult = 1.0): void {
+    if (preset === 'silent') return;
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    const v = Math.max(0.2, Math.min(1.5, volumeMult));
 
     if (preset === 'classic') {
       const ping = ctx.createOscillator();
@@ -379,20 +548,20 @@ export class FpsAudioEngine {
       ping.type = 'sine';
       ping.frequency.setValueAtTime(1180, now);
       ping.frequency.exponentialRampToValueAtTime(740, now + 0.11);
-      pg.gain.setValueAtTime(0.24, now);
+      pg.gain.setValueAtTime(0.24 * v, now);
       pg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
       ping.connect(pg);
       pg.connect(bus);
       ping.start(now);
-      ping.stop(now + 0.12);
+      ping.stop(now + 0.125);
       return;
     }
 
     if (preset === 'helmet_dink') {
       // Iconic steel helmet metallic double-ring + bright transient click
       const partials = [
-        { freq: 2480, end: 1860, dur: 0.14, amp: 0.22, type: 'triangle' as OscillatorType, delay: 0 },
-        { freq: 3720, end: 2940, dur: 0.11, amp: 0.15, type: 'sine' as OscillatorType, delay: 0.012 },
+        { freq: 2480, end: 1860, dur: 0.14, amp: 0.22 * v, type: 'triangle' as OscillatorType, delay: 0 },
+        { freq: 3720, end: 2940, dur: 0.11, amp: 0.15 * v, type: 'sine' as OscillatorType, delay: 0.012 },
       ];
       partials.forEach((p) => {
         const o = ctx.createOscillator();
@@ -427,7 +596,7 @@ export class FpsAudioEngine {
       filter.frequency.exponentialRampToValueAtTime(620, now + 0.11);
       filter.Q.value = 1.9;
       const ng = ctx.createGain();
-      ng.gain.setValueAtTime(0.42, now);
+      ng.gain.setValueAtTime(0.42 * v, now);
       ng.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
       noise.connect(filter);
       filter.connect(ng);
@@ -439,7 +608,7 @@ export class FpsAudioEngine {
       snap.type = 'sawtooth';
       snap.frequency.setValueAtTime(520, now);
       snap.frequency.exponentialRampToValueAtTime(140, now + 0.085);
-      sg.gain.setValueAtTime(0.2, now);
+      sg.gain.setValueAtTime(0.2 * v, now);
       sg.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
       snap.connect(sg);
       sg.connect(bus);
@@ -456,7 +625,7 @@ export class FpsAudioEngine {
         o.type = 'sine';
         const t = now + idx * 0.025;
         o.frequency.setValueAtTime(freq, t);
-        g.gain.setValueAtTime(idx === 0 ? 0.24 : 0.18, t);
+        g.gain.setValueAtTime((idx === 0 ? 0.24 : 0.18) * v, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
         o.connect(g);
         g.connect(bus);
@@ -475,7 +644,7 @@ export class FpsAudioEngine {
         o.type = idx === 2 ? 'sine' : 'triangle';
         const t = now + idx * 0.032;
         o.frequency.setValueAtTime(freq, t);
-        g.gain.setValueAtTime(0.18, t);
+        g.gain.setValueAtTime(0.18 * v, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
         o.connect(g);
         g.connect(bus);
@@ -908,8 +1077,250 @@ export class FpsAudioEngine {
     osc.stop(now + 0.6);
   }
 
+  /**
+   * Plays a crisp BGMI/Free Fire-style FEMALE voice announcement ("First Blood!", "Double Kill!",
+   * "Triple Kill!", "Unstoppable!", "Headshot!") layered with a short dramatic metallic chime.
+   */
+  public playKillAnnouncer(calloutId: KillCalloutId, spokenText: string, forcePreview = false): void {
+    if (this.mix.muted || this.mix.sfxVolume <= 0.01) return;
+    if (!forcePreview && !this.hitFeedback.announcerVoiceEnabled) return;
+
+    // 1. Subtle metallic combat stinger chime (guarantees crisp feedback even if TTS voices load slowly)
+    const target = this.getSfxTarget();
+    if (target) {
+      const { ctx, bus } = target;
+      const now = ctx.currentTime;
+      const chord: number[] =
+        calloutId === 'first_blood'
+          ? [392.0, 587.33, 783.99]
+          : calloutId === 'unstoppable'
+            ? [440.0, 554.37, 659.25, 880.0]
+            : calloutId === 'triple_kill'
+              ? [440.0, 659.25, 880.0]
+              : calloutId === 'double_kill'
+                ? [392.0, 523.25, 659.25]
+                : [587.33, 880.0];
+
+      chord.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = idx === 0 ? 'triangle' : 'sine';
+        const start = now + idx * 0.045;
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.16, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.34);
+        osc.connect(gain);
+        gain.connect(bus);
+        osc.start(start);
+        osc.stop(start + 0.36);
+      });
+    }
+
+    // 2. Female voice TTS callout via browser Web Speech API
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      const synth = window.speechSynthesis;
+      const utterance = new SpeechSynthesisUtterance(spokenText);
+      utterance.lang = 'en-US';
+      utterance.pitch = 1.28; // Clear, energetic female announcer timbre
+      utterance.rate = 1.05;
+      utterance.volume = Math.min(1, Math.max(0.25, computeEffectiveBusGain(this.mix.sfxVolume, false)));
+
+      const voices = synth.getVoices();
+      const preferredName = selectPreferredFemaleVoiceName(
+        voices.map((v) => ({ name: v.name, lang: v.lang })),
+      );
+      if (preferredName) {
+        const matched = voices.find((v) => v.name === preferredName);
+        if (matched) utterance.voice = matched;
+      }
+
+      synth.cancel();
+      synth.speak(utterance);
+    } catch {
+      // Ignore speechSynthesis errors on restricted/headless environments
+    }
+  }
+
+  private cancelSpeechAnnouncer(): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore
+    }
+  }
+
+  public playGlooWallDeploy(): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(160, now);
+    sub.frequency.exponentialRampToValueAtTime(48, now + 0.16);
+    subGain.gain.setValueAtTime(0.32, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+    sub.connect(subGain);
+    subGain.connect(bus);
+    sub.start(now);
+    sub.stop(now + 0.2);
+
+    [680, 1020, 1480].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + idx * 0.035;
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.18, t + 0.14);
+      gain.gain.setValueAtTime(0.11, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(gain);
+      gain.connect(bus);
+      osc.start(t);
+      osc.stop(t + 0.18);
+    });
+  }
+
+  public playGlooWallShatter(): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+
+    [1950, 1420, 980, 620].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + idx * 0.022;
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.45, t + 0.16);
+      gain.gain.setValueAtTime(0.14, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.connect(gain);
+      gain.connect(bus);
+      osc.start(t);
+      osc.stop(t + 0.2);
+    });
+  }
+
+  public playTacticalSlide(): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+
+    const sampleCount = Math.floor(ctx.sampleRate * 0.26);
+    const buf = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / sampleCount);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.frequency.exponentialRampToValueAtTime(380, now + 0.25);
+    filter.Q.value = 1.6;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(bus);
+    src.start(now);
+  }
+
+  public playScorestreakActivate(type: 'uav' | 'overdrive'): void {
+    const target = this.getSfxTarget();
+    if (target) {
+      const { ctx, bus } = target;
+      const now = ctx.currentTime;
+      const notes = type === 'overdrive' ? [330, 494, 659, 988] : [784, 1175, 1568];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type === 'overdrive' ? 'sawtooth' : 'sine';
+        const t = now + idx * 0.055;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(type === 'overdrive' ? 0.12 : 0.15, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+        osc.connect(gain);
+        gain.connect(bus);
+        osc.start(t);
+        osc.stop(t + 0.36);
+      });
+    }
+
+    if (
+      !this.mix.muted &&
+      this.hitFeedback.announcerVoiceEnabled &&
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window
+    ) {
+      try {
+        const synth = window.speechSynthesis;
+        const utterance = new SpeechSynthesisUtterance(
+          type === 'overdrive' ? 'Combat Overdrive Activated!' : 'U A V Online!',
+        );
+        utterance.lang = 'en-US';
+        utterance.pitch = 1.24;
+        utterance.rate = 1.06;
+        utterance.volume = Math.min(1, Math.max(0.25, computeEffectiveBusGain(this.mix.sfxVolume, false)));
+        const voices = synth.getVoices();
+        const preferredName = selectPreferredFemaleVoiceName(
+          voices.map((v) => ({ name: v.name, lang: v.lang })),
+        );
+        if (preferredName) {
+          const matched = voices.find((v) => v.name === preferredName);
+          if (matched) utterance.voice = matched;
+        }
+        synth.cancel();
+        synth.speak(utterance);
+      } catch {
+        // Ignore speechSynthesis errors
+      }
+    }
+  }
+
+  public playBombBeep(urgent = false): void {
+    const target = this.getSfxTarget();
+    if (!target) return;
+    const { ctx, bus } = target;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(urgent ? 2680 : 1960, now);
+    gain.gain.setValueAtTime(urgent ? 0.16 : 0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    osc.connect(gain);
+    gain.connect(bus);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  public playBombAnnouncement(kind: 'planted' | 'defused' | 'detonated'): void {
+    const spoken =
+      kind === 'planted'
+        ? 'Bomb has been planted!'
+        : kind === 'defused'
+          ? 'Bomb has been defused!'
+          : 'Target destroyed!';
+    this.playKillAnnouncer(
+      kind === 'planted' ? 'first_blood' : kind === 'detonated' ? 'unstoppable' : 'double_kill',
+      spoken,
+      false,
+    );
+  }
+
   public dispose(): void {
     this.stopMusicLoop();
+    this.cancelSpeechAnnouncer();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;

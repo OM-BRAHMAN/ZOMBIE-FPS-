@@ -9,7 +9,7 @@ import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 
 type TeamId = 'red' | 'blue';
-type WeaponId = 'mk_23' | 'glock_17' | 'kriss';
+type WeaponId = 'mk_23' | 'glock_17' | 'kriss' | 'lr9_marksman';
 type CharacterId = 'soldier_glb' | 'diesel_fbx';
 type OutfitId = 'urban_ops' | 'desert_storm' | 'crimson_guard' | 'cobalt_strike';
 type RoomType = 'tdm' | 'duel_1v1';
@@ -111,6 +111,7 @@ const WEAPON_MAX_DAMAGE: Record<WeaponId, number> = {
   mk_23: 52,
   glock_17: 34,
   kriss: 26,
+  lr9_marksman: 78,
 };
 
 const RED_SPAWNS: ReadonlyArray<readonly [number, number]> = [
@@ -148,7 +149,7 @@ function sanitizeRoomCode(raw: unknown): string {
 }
 
 function sanitizeWeaponId(raw: unknown): WeaponId {
-  if (raw === 'mk_23' || raw === 'glock_17' || raw === 'kriss') return raw;
+  if (raw === 'mk_23' || raw === 'glock_17' || raw === 'kriss' || raw === 'lr9_marksman') return raw;
   return 'mk_23';
 }
 
@@ -1411,11 +1412,13 @@ function createMultiplayerServer(httpServer: http.Server): WebSocketServer {
         const finalDmg = headshot ? Math.round(baseDmg * (isKnife ? 1.65 : 1.9)) : baseDmg;
         const weaponLabel = isKnife
           ? 'Combat Knife'
-          : weaponId === 'kriss'
-            ? 'Kriss Vector'
-            : weaponId === 'glock_17'
-              ? 'Glock 17'
-              : 'MK 23';
+          : weaponId === 'lr9_marksman'
+            ? 'LR-9 Marksman'
+            : weaponId === 'kriss'
+              ? 'Kriss Vector'
+              : weaponId === 'glock_17'
+                ? 'Glock 17'
+                : 'MK 23';
 
         applyAuthoritativeDamage(room, player, target, finalDmg, weaponLabel, headshot);
         return;

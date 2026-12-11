@@ -1,17 +1,22 @@
 import React from 'react';
 import type { HudSnapshot } from '../game/fpsEngine';
 import {
+  CROSSHAIR_COLORS,
+  CROSSHAIR_STYLE_PRESETS,
   DEFAULT_HIT_FEEDBACK,
   getGraphicsModePreset,
   getHeadshotSoundPreset,
+  getHitmarkerSoundPreset,
   GRAPHICS_MODES,
   HEADSHOT_SOUND_PRESETS,
   HIT_MARKER_COLORS,
+  HITMARKER_SOUND_PRESETS,
   isDuelExitLocked,
   type AudioMixSettings,
   type GraphicsModeId,
   type HeadshotSoundId,
   type HitFeedbackSettings,
+  type HitmarkerSoundId,
   type HudLayoutSettings,
 } from '../game/fpsRules';
 
@@ -37,7 +42,9 @@ interface TitleAndPauseModalsProps {
   onToggleMute: () => void;
   onChangeGraphicsMode: (mode: GraphicsModeId) => void;
   onChangeHitFeedback: (next: HitFeedbackSettings) => void;
+  onPreviewHitmarkerSound: (sound: HitmarkerSoundId) => void;
   onPreviewHeadshotSound: (sound: HeadshotSoundId) => void;
+  onPreviewAnnouncerVoice: () => void;
   onChangeSfxVolume: (val: number) => void;
   onChangeMusicVolume: (val: number) => void;
   onOpenHudEditor: () => void;
@@ -68,7 +75,9 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
   onToggleMute,
   onChangeGraphicsMode,
   onChangeHitFeedback,
+  onPreviewHitmarkerSound,
   onPreviewHeadshotSound,
+  onPreviewAnnouncerVoice,
   onChangeSfxVolume,
   onChangeMusicVolume,
   onOpenHudEditor,
@@ -79,7 +88,9 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
   const [copiedRoomLink, setCopiedRoomLink] = React.useState(false);
   const sfxPct = Math.round(audioMix.sfxVolume * 100);
   const musicPct = Math.round(audioMix.musicVolume * 100);
+  const hitAudioPct = Math.round(hitFeedback.hitAudioVolume * 100);
   const activeGraphics = getGraphicsModePreset(graphicsMode);
+  const activeHitmarkerPreset = getHitmarkerSoundPreset(hitFeedback.hitmarkerSound);
   const activeHeadshotPreset = getHeadshotSoundPreset(hitFeedback.headshotSound);
 
   // Start-Screen Settings Modal (DEADLY WORLD tactical styling)
@@ -447,44 +458,75 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
                 </div>
               </div>
 
-              {/* Critical Headshot Sound Effect Selector + Live Test Button */}
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <span className="font-hud-mono text-[10px] uppercase text-stone-300">
-                    Headshot Damage SFX ·{' '}
-                    <span data-testid="label-headshot-sfx" className="text-amber-400 font-bold">
-                      {activeHeadshotPreset.label}
+              {/* Independent Body Hitmarker Audio Toggle + Preset Selector */}
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-hud-mono text-[10px] uppercase text-stone-200">
+                    Body Hitmarker Sound ·{' '}
+                    <span data-testid="label-hitmarker-sfx" className="text-amber-400 font-bold">
+                      {hitFeedback.hitmarkerSoundEnabled ? activeHitmarkerPreset.label : 'OFF'}
                     </span>
                   </span>
-                  <button
-                    type="button"
-                    data-testid="btn-test-headshot-sfx"
-                    onClick={() => onPreviewHeadshotSound(hitFeedback.headshotSound)}
-                    className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 font-display text-[10px] font-bold uppercase tracking-wider text-amber-300"
-                  >
-                    Test Sound
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="btn-toggle-hitmarker-sfx"
+                      aria-pressed={hitFeedback.hitmarkerSoundEnabled}
+                      onClick={() =>
+                        onChangeHitFeedback({
+                          ...hitFeedback,
+                          hitmarkerSoundEnabled: !hitFeedback.hitmarkerSoundEnabled,
+                        })
+                      }
+                      className="px-2 py-1 border font-hud-mono text-[10px] font-bold uppercase tracking-wider"
+                      style={{
+                        backgroundColor: hitFeedback.hitmarkerSoundEnabled
+                          ? 'rgba(16, 185, 129, 0.22)'
+                          : 'rgba(127, 29, 29, 0.45)',
+                        borderColor: hitFeedback.hitmarkerSoundEnabled
+                          ? 'rgba(52, 211, 153, 0.7)'
+                          : 'rgba(248, 113, 113, 0.65)',
+                        color: hitFeedback.hitmarkerSoundEnabled ? '#6ee7b7' : '#fca5a5',
+                      }}
+                    >
+                      {hitFeedback.hitmarkerSoundEnabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-test-hitmarker-sfx"
+                      onClick={() => onPreviewHitmarkerSound(hitFeedback.hitmarkerSound)}
+                      className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 font-display text-[10px] font-bold uppercase tracking-wider text-amber-300"
+                    >
+                      Test Hit
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                  {HEADSHOT_SOUND_PRESETS.map((preset) => {
-                    const selected = hitFeedback.headshotSound === preset.id;
+                  {HITMARKER_SOUND_PRESETS.map((preset) => {
+                    const selected =
+                      hitFeedback.hitmarkerSoundEnabled && hitFeedback.hitmarkerSound === preset.id;
                     return (
                       <button
                         key={preset.id}
                         type="button"
-                        data-testid={`btn-headshot-sfx-${preset.id}`}
+                        data-testid={`btn-hitmarker-sfx-${preset.id}`}
                         aria-pressed={selected}
                         onClick={() => {
-                          onChangeHitFeedback({ ...hitFeedback, headshotSound: preset.id });
-                          onPreviewHeadshotSound(preset.id);
+                          onChangeHitFeedback({
+                            ...hitFeedback,
+                            hitmarkerSoundEnabled: true,
+                            hitmarkerSound: preset.id,
+                          });
+                          onPreviewHitmarkerSound(preset.id);
                         }}
-                        className="px-2 py-2 border text-left transition-colors"
+                        className="px-2 py-1.5 border text-left transition-colors"
                         style={{
                           backgroundColor: selected
                             ? 'rgba(245, 158, 11, 0.92)'
                             : 'rgba(15, 23, 42, 0.85)',
                           borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
                           color: selected ? '#0c0f14' : '#e2e8f0',
+                          opacity: hitFeedback.hitmarkerSoundEnabled ? 1 : 0.6,
                         }}
                       >
                         <div className="font-display text-[11px] font-bold uppercase leading-tight">
@@ -497,6 +539,276 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
                           {preset.tagline}
                         </div>
                       </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Independent Critical Headshot Chime Toggle + Preset Selector */}
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-hud-mono text-[10px] uppercase text-stone-200">
+                    Critical Headshot Chime ·{' '}
+                    <span data-testid="label-headshot-sfx" className="text-red-400 font-bold">
+                      {hitFeedback.headshotChimeEnabled ? activeHeadshotPreset.label : 'OFF'}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="btn-toggle-headshot-chime"
+                      aria-pressed={hitFeedback.headshotChimeEnabled}
+                      onClick={() =>
+                        onChangeHitFeedback({
+                          ...hitFeedback,
+                          headshotChimeEnabled: !hitFeedback.headshotChimeEnabled,
+                        })
+                      }
+                      className="px-2 py-1 border font-hud-mono text-[10px] font-bold uppercase tracking-wider"
+                      style={{
+                        backgroundColor: hitFeedback.headshotChimeEnabled
+                          ? 'rgba(16, 185, 129, 0.22)'
+                          : 'rgba(127, 29, 29, 0.45)',
+                        borderColor: hitFeedback.headshotChimeEnabled
+                          ? 'rgba(52, 211, 153, 0.7)'
+                          : 'rgba(248, 113, 113, 0.65)',
+                        color: hitFeedback.headshotChimeEnabled ? '#6ee7b7' : '#fca5a5',
+                      }}
+                    >
+                      {hitFeedback.headshotChimeEnabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-test-headshot-sfx"
+                      onClick={() => onPreviewHeadshotSound(hitFeedback.headshotSound)}
+                      className="px-2.5 py-1 bg-red-500/20 hover:bg-red-500/35 border border-red-400/60 font-display text-[10px] font-bold uppercase tracking-wider text-red-200"
+                    >
+                      Test Chime
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  {HEADSHOT_SOUND_PRESETS.map((preset) => {
+                    const selected =
+                      hitFeedback.headshotChimeEnabled && hitFeedback.headshotSound === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`btn-headshot-sfx-${preset.id}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onChangeHitFeedback({
+                            ...hitFeedback,
+                            headshotChimeEnabled: preset.id !== 'silent',
+                            headshotSound: preset.id,
+                          });
+                          onPreviewHeadshotSound(preset.id);
+                        }}
+                        className="px-2 py-2 border text-left transition-colors"
+                        style={{
+                          backgroundColor: selected
+                            ? 'rgba(245, 158, 11, 0.92)'
+                            : 'rgba(15, 23, 42, 0.85)',
+                          borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
+                          color: selected ? '#0c0f14' : '#e2e8f0',
+                          opacity: hitFeedback.headshotChimeEnabled || preset.id === 'silent' ? 1 : 0.6,
+                        }}
+                      >
+                        <div className="font-display text-[11px] font-bold uppercase leading-tight">
+                          {preset.label}
+                        </div>
+                        <div
+                          className="font-hud-mono text-[9px] truncate mt-0.5"
+                          style={{ color: selected ? '#292524' : '#94a3b8' }}
+                        >
+                          {preset.tagline}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Dedicated Hit & Headshot Volume Boost + Female Voice Announcer Toggle */}
+              <div className="pt-2 border-t border-white/10 space-y-2.5">
+                <label className="block">
+                  <div className="flex items-center justify-between font-hud-mono text-[10px] uppercase text-stone-300 mb-1">
+                    <span>Hitmarker &amp; Headshot Volume</span>
+                    <span data-testid="label-hit-audio-volume" className="text-amber-400 font-bold">
+                      {hitAudioPct}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Hitmarker and Headshot Volume"
+                    data-testid="slider-hit-audio-volume"
+                    min={0.2}
+                    max={1.5}
+                    step={0.05}
+                    value={hitFeedback.hitAudioVolume}
+                    onChange={(e) =>
+                      onChangeHitFeedback({
+                        ...hitFeedback,
+                        hitAudioVolume: Number(e.target.value),
+                      })
+                    }
+                    className="w-full tactical-slider"
+                  />
+                </label>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-hud-mono text-[10px] font-bold uppercase text-stone-200">
+                      Female Voice Kill Announcer
+                    </div>
+                    <div className="font-hud-mono text-[9px] text-stone-400">
+                      First Blood · Double Kill · Triple Kill · Headshot
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="btn-toggle-announcer-voice"
+                      aria-pressed={hitFeedback.announcerVoiceEnabled}
+                      onClick={() =>
+                        onChangeHitFeedback({
+                          ...hitFeedback,
+                          announcerVoiceEnabled: !hitFeedback.announcerVoiceEnabled,
+                        })
+                      }
+                      className="px-2 py-1 border font-hud-mono text-[10px] font-bold uppercase"
+                      style={{
+                        backgroundColor: hitFeedback.announcerVoiceEnabled
+                          ? 'rgba(16, 185, 129, 0.22)'
+                          : 'rgba(127, 29, 29, 0.45)',
+                        borderColor: hitFeedback.announcerVoiceEnabled
+                          ? 'rgba(52, 211, 153, 0.7)'
+                          : 'rgba(248, 113, 113, 0.65)',
+                        color: hitFeedback.announcerVoiceEnabled ? '#6ee7b7' : '#fca5a5',
+                      }}
+                    >
+                      {hitFeedback.announcerVoiceEnabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-test-announcer-voice"
+                      onClick={onPreviewAnnouncerVoice}
+                      className="px-2 py-1 bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/55 font-display text-[10px] font-bold uppercase text-sky-200"
+                    >
+                      Test Voice
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* OpenSF Pro Crosshair Designer (Classic / SF T-Cross / Ring / Dot + Color + Center Dot) */}
+            <div
+              data-testid="settings-crosshair-section"
+              className="p-3.5 border space-y-3"
+              style={{
+                backgroundColor: 'rgba(255, 255, 255, 0.03)',
+                borderColor: 'rgba(56, 189, 248, 0.32)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-display font-bold uppercase tracking-wider text-white">
+                    OpenSF Pro Crosshair Designer
+                  </div>
+                  <div className="font-hud-mono text-[10px] text-stone-400">
+                    Reticle style, color &amp; center dot · Gamepad &amp; TPP/FPP [Z] ready
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="btn-crosshair-dot"
+                  aria-pressed={hitFeedback.crosshairDot}
+                  onClick={() =>
+                    onChangeHitFeedback({
+                      ...hitFeedback,
+                      crosshairDot: !hitFeedback.crosshairDot,
+                    })
+                  }
+                  className="px-2 py-1 border font-hud-mono text-[10px] font-bold uppercase shrink-0"
+                  style={{
+                    backgroundColor: hitFeedback.crosshairDot
+                      ? 'rgba(56, 189, 248, 0.24)'
+                      : 'rgba(15, 23, 42, 0.85)',
+                    borderColor: hitFeedback.crosshairDot
+                      ? 'rgba(56, 189, 248, 0.8)'
+                      : 'rgba(255, 255, 255, 0.16)',
+                    color: hitFeedback.crosshairDot ? '#bae6fd' : '#94a3b8',
+                  }}
+                >
+                  Center Dot: {hitFeedback.crosshairDot ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {CROSSHAIR_STYLE_PRESETS.map((preset) => {
+                  const selected = hitFeedback.crosshairStyle === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`btn-crosshair-style-${preset.id}`}
+                      aria-pressed={selected}
+                      onClick={() =>
+                        onChangeHitFeedback({
+                          ...hitFeedback,
+                          crosshairStyle: preset.id,
+                        })
+                      }
+                      className="px-2 py-2 border text-left transition-colors"
+                      style={{
+                        backgroundColor: selected
+                          ? 'rgba(56, 189, 248, 0.92)'
+                          : 'rgba(15, 23, 42, 0.85)',
+                        borderColor: selected ? '#bae6fd' : 'rgba(255, 255, 255, 0.14)',
+                        color: selected ? '#0c0f14' : '#e2e8f0',
+                      }}
+                    >
+                      <div className="font-display text-[11px] font-bold uppercase leading-tight">
+                        {preset.label}
+                      </div>
+                      <div
+                        className="font-hud-mono text-[9px] truncate mt-0.5"
+                        style={{ color: selected ? '#0f172a' : '#94a3b8' }}
+                      >
+                        {preset.tagline}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-hud-mono text-[10px] uppercase text-stone-300">
+                  Reticle Color
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {CROSSHAIR_COLORS.map((swatch, idx) => {
+                    const selected = hitFeedback.crosshairColor === swatch.hex;
+                    return (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        data-testid={`btn-crosshair-color-${idx}`}
+                        aria-label={`Crosshair color ${swatch.label}`}
+                        aria-pressed={selected}
+                        onClick={() =>
+                          onChangeHitFeedback({ ...hitFeedback, crosshairColor: swatch.hex })
+                        }
+                        className="w-7 h-7 border-2 transition-transform active:scale-95"
+                        style={{
+                          backgroundColor: swatch.hex,
+                          borderColor: selected ? '#ffffff' : 'rgba(255,255,255,0.2)',
+                          boxShadow: selected ? '0 0 0 2px #38bdf8' : 'none',
+                        }}
+                        title={swatch.label}
+                      />
                     );
                   })}
                 </div>
@@ -896,26 +1208,90 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
               />
             </label>
 
-            {/* In-Match Hit Marker Colors & Headshot Sound Quick Strip */}
+            {/* In-Match Hit Marker Colors, Independent Hitmarker SFX & Headshot Chime Controls */}
             <div
               data-testid="pause-hit-feedback-section"
-              className="p-2.5 border border-white/10 bg-stone-900/75 space-y-2"
+              className="p-2.5 border border-white/10 bg-stone-900/75 space-y-2.5"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-hud-mono text-[10px] uppercase text-stone-300">
-                  Hit Colors &amp; Headshot SFX
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-hud-mono text-[10px] font-bold uppercase text-stone-200">
+                  Hitmarker &amp; Headshot Audio
                 </span>
-                <button
-                  type="button"
-                  data-testid="pause-btn-test-headshot-sfx"
-                  onClick={() => onPreviewHeadshotSound(hitFeedback.headshotSound)}
-                  className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 font-hud-mono text-[9px] uppercase text-amber-300"
-                >
-                  Test
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="pause-btn-toggle-hitmarker-sfx"
+                    aria-pressed={hitFeedback.hitmarkerSoundEnabled}
+                    onClick={() =>
+                      onChangeHitFeedback({
+                        ...hitFeedback,
+                        hitmarkerSoundEnabled: !hitFeedback.hitmarkerSoundEnabled,
+                      })
+                    }
+                    className="px-1.5 py-0.5 border font-hud-mono text-[9px] font-bold uppercase"
+                    style={{
+                      backgroundColor: hitFeedback.hitmarkerSoundEnabled
+                        ? 'rgba(16, 185, 129, 0.22)'
+                        : 'rgba(127, 29, 29, 0.45)',
+                      borderColor: hitFeedback.hitmarkerSoundEnabled
+                        ? 'rgba(52, 211, 153, 0.7)'
+                        : 'rgba(248, 113, 113, 0.65)',
+                      color: hitFeedback.hitmarkerSoundEnabled ? '#6ee7b7' : '#fca5a5',
+                    }}
+                  >
+                    Hit: {hitFeedback.hitmarkerSoundEnabled ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="pause-btn-toggle-headshot-chime"
+                    aria-pressed={hitFeedback.headshotChimeEnabled}
+                    onClick={() =>
+                      onChangeHitFeedback({
+                        ...hitFeedback,
+                        headshotChimeEnabled: !hitFeedback.headshotChimeEnabled,
+                      })
+                    }
+                    className="px-1.5 py-0.5 border font-hud-mono text-[9px] font-bold uppercase"
+                    style={{
+                      backgroundColor: hitFeedback.headshotChimeEnabled
+                        ? 'rgba(16, 185, 129, 0.22)'
+                        : 'rgba(127, 29, 29, 0.45)',
+                      borderColor: hitFeedback.headshotChimeEnabled
+                        ? 'rgba(52, 211, 153, 0.7)'
+                        : 'rgba(248, 113, 113, 0.65)',
+                      color: hitFeedback.headshotChimeEnabled ? '#6ee7b7' : '#fca5a5',
+                    }}
+                  >
+                    Crit: {hitFeedback.headshotChimeEnabled ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="pause-btn-toggle-announcer-voice"
+                    aria-pressed={hitFeedback.announcerVoiceEnabled}
+                    onClick={() =>
+                      onChangeHitFeedback({
+                        ...hitFeedback,
+                        announcerVoiceEnabled: !hitFeedback.announcerVoiceEnabled,
+                      })
+                    }
+                    className="px-1.5 py-0.5 border font-hud-mono text-[9px] font-bold uppercase"
+                    style={{
+                      backgroundColor: hitFeedback.announcerVoiceEnabled
+                        ? 'rgba(56, 189, 248, 0.22)'
+                        : 'rgba(127, 29, 29, 0.45)',
+                      borderColor: hitFeedback.announcerVoiceEnabled
+                        ? 'rgba(56, 189, 248, 0.65)'
+                        : 'rgba(248, 113, 113, 0.65)',
+                      color: hitFeedback.announcerVoiceEnabled ? '#bae6fd' : '#fca5a5',
+                    }}
+                  >
+                    Voice: {hitFeedback.announcerVoiceEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
               </div>
+
               <div className="flex items-center justify-between gap-2">
-                <span className="font-hud-mono text-[9px] uppercase text-stone-400">Body</span>
+                <span className="font-hud-mono text-[9px] uppercase text-stone-400">Body Color</span>
                 <div className="flex items-center gap-1">
                   {HIT_MARKER_COLORS.map((swatch) => (
                     <button
@@ -939,8 +1315,9 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
                   ))}
                 </div>
               </div>
+
               <div className="flex items-center justify-between gap-2">
-                <span className="font-hud-mono text-[9px] uppercase text-stone-400">Crit</span>
+                <span className="font-hud-mono text-[9px] uppercase text-stone-400">Crit Color</span>
                 <div className="flex items-center gap-1">
                   {HIT_MARKER_COLORS.map((swatch) => (
                     <button
@@ -964,32 +1341,178 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
                   ))}
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-1">
-                {HEADSHOT_SOUND_PRESETS.map((preset) => {
-                  const selected = hitFeedback.headshotSound === preset.id;
-                  return (
-                    <button
-                      key={`pause-sfx-${preset.id}`}
-                      type="button"
-                      data-testid={`pause-headshot-sfx-${preset.id}`}
-                      aria-pressed={selected}
-                      onClick={() => {
-                        onChangeHitFeedback({ ...hitFeedback, headshotSound: preset.id });
-                        onPreviewHeadshotSound(preset.id);
-                      }}
-                      className="py-1 px-1 text-[9px] font-display font-bold uppercase border truncate"
-                      style={{
-                        backgroundColor: selected
-                          ? 'rgba(245, 158, 11, 0.92)'
-                          : 'rgba(15, 23, 42, 0.85)',
-                        borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
-                        color: selected ? '#0c0f14' : '#e2e8f0',
-                      }}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
+
+              {/* Body Hitmarker Preset Row */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-hud-mono text-[9px] uppercase text-stone-400">
+                    Body Hitmarker Sound
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="pause-btn-test-hitmarker-sfx"
+                    onClick={() => onPreviewHitmarkerSound(hitFeedback.hitmarkerSound)}
+                    className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 font-hud-mono text-[9px] uppercase text-amber-300"
+                  >
+                    Test Hit
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {HITMARKER_SOUND_PRESETS.map((preset) => {
+                    const selected =
+                      hitFeedback.hitmarkerSoundEnabled && hitFeedback.hitmarkerSound === preset.id;
+                    return (
+                      <button
+                        key={`pause-hit-${preset.id}`}
+                        type="button"
+                        data-testid={`pause-hitmarker-sfx-${preset.id}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onChangeHitFeedback({
+                            ...hitFeedback,
+                            hitmarkerSoundEnabled: true,
+                            hitmarkerSound: preset.id,
+                          });
+                          onPreviewHitmarkerSound(preset.id);
+                        }}
+                        className="py-1 px-1 text-[9px] font-display font-bold uppercase border truncate"
+                        style={{
+                          backgroundColor: selected
+                            ? 'rgba(245, 158, 11, 0.92)'
+                            : 'rgba(15, 23, 42, 0.85)',
+                          borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
+                          color: selected ? '#0c0f14' : '#e2e8f0',
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Critical Headshot Chime Row */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-hud-mono text-[9px] uppercase text-stone-400">
+                    Critical Headshot Chime
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="pause-btn-test-headshot-sfx"
+                    onClick={() => onPreviewHeadshotSound(hitFeedback.headshotSound)}
+                    className="px-2 py-0.5 bg-red-500/20 hover:bg-red-500/35 border border-red-400/50 font-hud-mono text-[9px] uppercase text-red-200"
+                  >
+                    Test Chime
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {HEADSHOT_SOUND_PRESETS.map((preset) => {
+                    const selected =
+                      hitFeedback.headshotChimeEnabled && hitFeedback.headshotSound === preset.id;
+                    return (
+                      <button
+                        key={`pause-sfx-${preset.id}`}
+                        type="button"
+                        data-testid={`pause-headshot-sfx-${preset.id}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onChangeHitFeedback({
+                            ...hitFeedback,
+                            headshotChimeEnabled: preset.id !== 'silent',
+                            headshotSound: preset.id,
+                          });
+                          onPreviewHeadshotSound(preset.id);
+                        }}
+                        className="py-1 px-1 text-[9px] font-display font-bold uppercase border truncate"
+                        style={{
+                          backgroundColor: selected
+                            ? 'rgba(245, 158, 11, 0.92)'
+                            : 'rgba(15, 23, 42, 0.85)',
+                          borderColor: selected ? '#fde68a' : 'rgba(255, 255, 255, 0.14)',
+                          color: selected ? '#0c0f14' : '#e2e8f0',
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="block pt-1">
+                <div className="flex items-center justify-between font-hud-mono text-[9px] uppercase text-stone-400 mb-1">
+                  <span>Hit &amp; Chime Volume</span>
+                  <span className="text-amber-300 font-bold">{hitAudioPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Pause Hit and Headshot Volume"
+                  min={0.2}
+                  max={1.5}
+                  step={0.05}
+                  value={hitFeedback.hitAudioVolume}
+                  onChange={(e) =>
+                    onChangeHitFeedback({
+                      ...hitFeedback,
+                      hitAudioVolume: Number(e.target.value),
+                    })
+                  }
+                  className="w-full tactical-slider"
+                />
+              </label>
+
+              {/* Compact OpenSF Crosshair Quick Switcher in Pause */}
+              <div className="pt-1.5 border-t border-white/10 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-hud-mono text-[9px] uppercase text-sky-300 font-bold">
+                    OpenSF Crosshair
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {CROSSHAIR_COLORS.map((swatch) => (
+                      <button
+                        key={`pause-xhair-${swatch.hex}`}
+                        type="button"
+                        aria-label={`Pause crosshair color ${swatch.label}`}
+                        onClick={() =>
+                          onChangeHitFeedback({ ...hitFeedback, crosshairColor: swatch.hex })
+                        }
+                        className="w-4 h-4 border"
+                        style={{
+                          backgroundColor: swatch.hex,
+                          borderColor:
+                            hitFeedback.crosshairColor === swatch.hex ? '#ffffff' : 'rgba(255,255,255,0.2)',
+                        }}
+                        title={swatch.label}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {CROSSHAIR_STYLE_PRESETS.map((preset) => {
+                    const selected = hitFeedback.crosshairStyle === preset.id;
+                    return (
+                      <button
+                        key={`pause-xhair-style-${preset.id}`}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          onChangeHitFeedback({ ...hitFeedback, crosshairStyle: preset.id })
+                        }
+                        className="py-1 px-1 text-[9px] font-display font-bold uppercase border truncate"
+                        style={{
+                          backgroundColor: selected
+                            ? 'rgba(56, 189, 248, 0.92)'
+                            : 'rgba(15, 23, 42, 0.85)',
+                          borderColor: selected ? '#bae6fd' : 'rgba(255, 255, 255, 0.14)',
+                          color: selected ? '#0c0f14' : '#e2e8f0',
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>
@@ -1032,7 +1555,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
                 >
                   Resume
                 </button>
-                {hud.mode === 'multiplayer' ? (
+                {hud.mode === 'multiplayer' && !hud.multiplayer.isOfflineBotMatch ? (
                   <button
                     type="button"
                     data-testid="btn-pause-leave-room"
@@ -1044,6 +1567,7 @@ export const TitleAndPauseModals: React.FC<TitleAndPauseModalsProps> = ({
                 ) : (
                   <button
                     type="button"
+                    data-testid="btn-pause-restart"
                     onClick={onResetSession}
                     className="tactical-btn min-h-[40px] bg-stone-800/90 hover:bg-stone-700/90 text-stone-100 font-display font-bold text-xs uppercase tracking-wider transition-colors"
                   >

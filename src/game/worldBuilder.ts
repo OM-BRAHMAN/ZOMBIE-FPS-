@@ -10,6 +10,7 @@ export interface ArenaLightingRefs {
 }
 
 export interface ArenaBuildResult {
+  root: THREE.Group;
   obstacles: BoxObstacle[];
   shootableMeshes: THREE.Object3D[];
   disposables: Array<{ dispose: () => void }>;
@@ -31,13 +32,13 @@ export const TDM_MAP_GLTF_URL = '/assets/models/maps/tdm_map/tdm_map.gltf';
 export const INITIAL_BARREL_SPAWNS: readonly BarrelSpawnPoint[] = [
   { id: 'barrel_0', x: -4.2, z: 15.5, rotY: 0.75 },
   { id: 'barrel_1', x: 4.5, z: 12.8, rotY: 0.25 },
-  { id: 'barrel_2', x: 0.0, z: 19.5, rotY: 1.9 },
+  { id: 'barrel_2', x: -6.0, z: 17.6, rotY: 1.9 },
   { id: 'barrel_3', x: -15.5, z: 14.2, rotY: 2.6 },
   { id: 'barrel_4', x: 15.8, z: 13.5, rotY: 0.45 },
   { id: 'barrel_5', x: -3.5, z: 1.5, rotY: 1.2 },
   { id: 'barrel_6', x: 14.5, z: -15.5, rotY: 2.1 },
   { id: 'barrel_7', x: -14.5, z: -15.5, rotY: 0.9 },
-  { id: 'barrel_8', x: 0.0, z: -12.5, rotY: 1.6 },
+  { id: 'barrel_8', x: 5.5, z: -13.0, rotY: 1.6 },
 ];
 
 /**
@@ -562,6 +563,45 @@ export function createFallbackWeaponMesh(weaponId: WeaponId): THREE.Group {
     metalness: 0.05,
   });
 
+  if (weaponId === 'lr9_marksman') {
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.072, 0.44), slideMat);
+    receiver.position.set(0, 0.015, -0.06);
+    group.add(receiver);
+
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.017, 0.48, 12), slideMat);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.025, -0.5);
+    group.add(barrel);
+
+    const suppressor = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.18, 12), polymerMat);
+    suppressor.rotation.x = Math.PI / 2;
+    suppressor.position.set(0, 0.025, -0.78);
+    group.add(suppressor);
+
+    const scopeTube = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.025, 0.24, 14), polymerMat);
+    scopeTube.rotation.x = Math.PI / 2;
+    scopeTube.position.set(0, 0.088, -0.08);
+    group.add(scopeTube);
+
+    const scopeRing = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.042, 0.028), accentMat);
+    scopeRing.position.set(0, 0.064, -0.04);
+    group.add(scopeRing);
+
+    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.14, 0.075), polymerMat);
+    mag.position.set(0, -0.085, -0.1);
+    group.add(mag);
+
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.11, 0.06), polymerMat);
+    grip.position.set(0, -0.06, 0.1);
+    grip.rotation.x = -0.22;
+    group.add(grip);
+
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.082, 0.095), gloveMat);
+    hand.position.set(0, -0.065, 0.11);
+    group.add(hand);
+    return group;
+  }
+
   if (weaponId === 'kriss') {
     const upper = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.082, 0.42), slideMat);
     upper.position.set(0, 0.02, -0.05);
@@ -649,6 +689,9 @@ export function buildTdmArena(
   isSoftwareGl: boolean,
 ): { result: ArenaBuildResult; shadowTexture: THREE.CanvasTexture } {
   const disposables: Array<{ dispose: () => void }> = [];
+  const arenaGroup = new THREE.Group();
+  arenaGroup.name = 'tdm_arena_root';
+  scene.add(arenaGroup);
   const obstacles: BoxObstacle[] = [...TDM_MAP_OBSTACLES];
   const shootableMeshes: THREE.Object3D[] = [];
 
@@ -697,7 +740,7 @@ export function buildTdmArena(
   safetyFloor.rotation.x = -Math.PI / 2;
   safetyFloor.position.y = -0.03;
   safetyFloor.userData = { surface: 'concrete' };
-  scene.add(safetyFloor);
+  arenaGroup.add(safetyFloor);
   shootableMeshes.push(safetyFloor);
   disposables.push(safetyGeo, safetyMat);
 
@@ -752,7 +795,7 @@ export function buildTdmArena(
         }
       });
 
-      scene.add(mapRoot);
+      arenaGroup.add(mapRoot);
       // Always-on FPS Booster: freeze static arena world matrices so Three.js skips redundant per-frame matrix math
       mapRoot.updateMatrixWorld(true);
       mapRoot.traverse((obj) => {
@@ -771,6 +814,7 @@ export function buildTdmArena(
 
   return {
     result: {
+      root: arenaGroup,
       obstacles,
       shootableMeshes,
       disposables,

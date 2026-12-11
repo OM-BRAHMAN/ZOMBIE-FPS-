@@ -16,6 +16,7 @@ import {
   cancelMedkitHeal,
   computeArsenalAmmoRatio,
   computeBarrelSplashDamage,
+  computeDirectionalHitAngleDeg,
   computeGrenadeSplashDamage,
   computeMouseSensitivity,
   computeWaveDifficulty,
@@ -50,6 +51,7 @@ import {
   pickZombieArchetypeForWave,
   PLAYER_MAX_HP,
   reconcileKillFeedItems,
+  resolveKillAnnouncerCallout,
   sanitizeChatMessage,
   sanitizeEmoteId,
   shouldAutoReload,
@@ -58,6 +60,7 @@ import {
   startGrenadeCook,
   startMedkitHeal,
   stepCombatTutorial,
+  stepDamagePopups,
   stepFpsBooster,
   stepGrenadeCook,
   stepGrenadePhysics,
@@ -73,29 +76,80 @@ import {
   type BarrelLogicState,
   type BoxObstacle,
   type CombatTutorialState,
+  type DamageNumberPopup,
   type DropType,
   type EmoteId,
   type FpsBoosterState,
+  type HitFeedbackSettings,
+  type HitmarkerSoundId,
   clampPlayerInsideRedCage,
+  createBotSquadRoster,
+  DUEL_BLUE_SPAWN,
+  DUEL_CAGE_SECONDS,
+  DUEL_RED_SPAWN,
+  DUEL_TOTAL_ROUNDS,
+  DUEL_WIN_TARGET,
+  evaluateDuelRoundOutcome,
+  getBotMatchConfig,
+  getOfflineBotSpawn,
   INITIAL_DUEL_HUD,
   INITIAL_TDM_VICTORY,
+  stepBotTacticalDecision,
   TDM_WIN_TARGET,
+  type BotCombatantSnapshot,
+  type BotMatchMode,
   type DuelHudSnapshot,
   type GraphicsModeId,
   type GrenadeCookState,
   type GrenadeLogicState,
+  activateReadyScorestreak,
+  awardScorestreakKill,
+  computeGlooWallPlacement,
+  createInitialScorestreakState,
+  createInitialSlideState,
+  damageGlooWall,
+  getWeaponSkinPreset,
+  GLOO_WALL_COOLDOWN_SEC,
+  GLOO_WALL_MAX_CHARGES,
+  GLOO_WALL_START_CHARGES,
+  stepGlooWallLifetime,
+  stepScorestreakState,
+  stepTacticalSlide,
+  tryTriggerTacticalSlide,
+  type GlooWallLogicState,
   type HeadshotSoundId,
   type MedkitState,
   type MinimapSnapshot,
   type PlayerKinematics,
+  type ScorestreakState,
+  type ScorestreakType,
+  type TacticalSlideState,
   type TdmVictorySnapshot,
   type TutorialHighlightTarget,
   type TutorialStepId,
   type WaveThreatLevel,
   type WeaponId,
   type WeaponRuntimeState,
+  type WeaponSkinId,
+  applyGamepadDeadzone,
+  BOMB_DETONATION_BONUS_SCORE,
+  createInitialBombState,
+  DESERT_CAMP_SITES,
+  stepBombObjective,
+  type BombObjectiveState,
+  type CameraViewMode,
   type ZombieLogicState,
 } from './fpsRules';
+import {
+  attachCustomGlooWallToRig,
+  buildGlooWallRig,
+  disposeGlooWallRig,
+  preloadGlooWallTemplate,
+  updateGlooWallRig,
+  type GlooWallRig,
+} from './glooWallBuilder';
+import { buildDesertCampArena, type DesertCampArenaData } from './desertCampBuilder';
+import { buildFoundryArena, type FoundryArenaData } from './foundryBuilder';
 import {
   buildTdmArena,
   createFallbackBarrelMesh,
@@ -131,6 +185,7 @@ import {
 } from './multiplayerClient';
 import {
   createRemoteSoldierRig,
+  disposeRemoteSoldierRig,
   triggerRemoteSoldierEmote,
   updateRemoteSoldierRig,
   type RemoteSoldierRig,
@@ -144,6 +199,7 @@ import {
   animateLobbyHeroRig,
   applyLobbyHeroOutfit,
   applyLobbyHeroWeapon,
+  applyLobbyHeroWeaponSkin,
   createLobbyHeroRig,
   selectLobbyHeroCharacter,
   triggerLobbyHeroEmote,
@@ -172,6 +228,8 @@ export interface MultiplayerHudState {
   errorMessage: string | null;
   roomCode: string;
   roomType: RoomType;
+  isOfflineBotMatch: boolean;
+  botMode: BotMatchMode | null;
   playerName: string;
   selfId: string | null;
   team: TeamId;
@@ -179,6 +237,8 @@ export interface MultiplayerHudState {
   blueScore: number;
   onlineCount: number;
   respawning: boolean;
+  respawnSecondsLeft: number;
+  killedByName: string | null;
   killFeed: KillFeedEntry[];
   chatMessages: RoomChatEntry[];
   duel: DuelHudSnapshot;
@@ -215,6 +275,16 @@ export interface HudSnapshot {
   isAds: boolean;
   isCrouching: boolean;
   isSprinting: boolean;
+  isSliding: boolean;
+  slideCooldownLeft: number;
+  glooWallCharges: number;
+  glooWallMaxCharges: number;
+  glooWallCooldownLeft: number;
+  scorestreakPoints: number;
+  scorestreakReady: ScorestreakType;
+  uavActiveTimer: number;
+  overdriveActiveTimer: number;
+  weaponSkinId: WeaponSkinId;
   playerHp: number;
   playerMaxHp: number;
   damageFlash: number;
@@ -240,12 +310,19 @@ export interface HudSnapshot {
   destroyedCount: number;
   hitMarkerTimer: number;
   headshotMarkerTimer: number;
+  killConfirmTimer: number;
+  killConfirmHeadshot: boolean;
+  damagePopups: DamageNumberPopup[];
+  directionalHitAngleDeg: number | null;
+  directionalHitTimer: number;
   killStreakBanner: string | null;
   pickupToast: PickupToast | null;
   activeEmote: ActiveEmoteHud | null;
   minimap: MinimapSnapshot;
   multiplayer: MultiplayerHudState;
   tutorial: TutorialHudState;
+  cameraView: CameraViewMode;
+  bomb: BombObjectiveState;
   pointerLocked: boolean;
 }
 
@@ -414,6 +491,7 @@ export class FpsEngine {
   private pointerLocked = false;
   private desktopJumpQueued = false;
   private desktopFireQueued = false;
+  private desktopSlideQueued = false;
 
   public touchBridge: TouchInputBridge = {
     moveX: 0,
@@ -436,6 +514,21 @@ export class FpsEngine {
 
   private obstacles: BoxObstacle[] = [];
   private arenaShootables: THREE.Object3D[] = [];
+  private tdmArenaRoot!: THREE.Group;
+  private tdmStaticObstacles: BoxObstacle[] = [];
+  private tdmShootables: THREE.Object3D[] = [];
+  private foundryArena!: FoundryArenaData;
+  private desertCampArena!: DesertCampArenaData;
+  private activeArena: 'tdm' | 'foundry' | 'desert_camp' = 'tdm';
+  private cameraView: CameraViewMode = 'fpp';
+  private localTppRig: RemoteSoldierRig | null = null;
+  private localTppCharacterKey = '';
+  private bombState: BombObjectiveState = createInitialBombState(false);
+  private bombBeepAccum = 0;
+  private hudHoldInteract = false;
+  private gpPrevButtons: boolean[] = [];
+  private tppRayOrigin = new THREE.Vector3();
+  private tppRayDir = new THREE.Vector3();
   private barrelInstances: BarrelInstance[] = [];
   private barrelGltfTemplate: THREE.Group | null = null;
   private shadowTexture: THREE.Texture;
@@ -483,7 +576,7 @@ export class FpsEngine {
   private pickupToast: PickupToast | null = null;
   private pickupToastTimer = 0;
 
-  // Player health, Frag Grenades, Medkits & damage feedback
+  // Player health, Frag Grenades, Medkits, Gloo Walls, Tactical Slide, Scorestreaks & Weapon Skins
   private playerHp = PLAYER_MAX_HP;
   private damageFlash = 0;
   private grenadeCount = INITIAL_GRENADES;
@@ -494,6 +587,15 @@ export class FpsEngine {
     fuseLed: THREE.Mesh;
   }> = [];
   private medkitState: MedkitState = createInitialMedkitState();
+  private staticObstacles: BoxObstacle[] = [];
+  private glooWalls: Array<{ logic: GlooWallLogicState; rig: GlooWallRig }> = [];
+  private glooWallIdCounter = 0;
+  private glooWallCharges = GLOO_WALL_START_CHARGES;
+  private glooWallCooldown = 0;
+  private slideState: TacticalSlideState = createInitialSlideState();
+  private wasCrouchHeld = false;
+  private scorestreak: ScorestreakState = createInitialScorestreakState();
+  private weaponSkinId: WeaponSkinId = 'tactical_matte';
 
   // Live WebSocket Multiplayer state & 3D remote soldier rigs
   private mpClient: MultiplayerClient;
@@ -509,17 +611,39 @@ export class FpsEngine {
   private mpRedScore = 0;
   private mpBlueScore = 0;
   private mpRespawning = false;
+  private mpRespawnTimer = 0;
+  private mpKilledByName: string | null = null;
   private mpKillFeed: KillFeedEntry[] = [];
   private mpChatMessages: RoomChatEntry[] = [];
   private mpKillFeedIdCounter = 0;
   private duelHud: DuelHudSnapshot = { ...INITIAL_DUEL_HUD };
   private tdmVictoryHud: TdmVictorySnapshot = { ...INITIAL_TDM_VICTORY };
   private duelRedCagesRig!: DuelRedCagesRig;
+  private firstBloodClaimed = false;
   private killStreakCount = 0;
   private killStreakTimer = 0;
   private killStreakBanner: string | null = null;
   private killStreakBannerTimer = 0;
   private remotePlayers = new Map<string, { state: RemotePlayerState; rig: RemoteSoldierRig }>();
+
+  // Offline Bot Match Engine (1v1 Red Cage First-to-5, 2v2 Bots, 4v4 Bots — 100% offline!)
+  private offlineBotMode: BotMatchMode | null = null;
+  private offlineBotMeta = new Map<
+    string,
+    {
+      spawnIndex: number;
+      aggression: number;
+      strafeDir: number;
+      strafeTimer: number;
+      fireCooldown: number;
+      respawnTimer: number;
+      kills: number;
+    }
+  >();
+  private offlineDuelCageTimer = 0;
+  private offlineDuelBreakTimer = 0;
+  private offlinePlayerRespawnTimer = 0;
+  private botLosRaycaster = new THREE.Raycaster();
 
   // 3D BGMI Lobby Hero Showcase
   private lobbyHeroRig: LobbyHeroRig;
@@ -546,6 +670,12 @@ export class FpsEngine {
   private cameraTrauma = 0;
   private hitMarkerTimer = 0;
   private headshotMarkerTimer = 0;
+  private killConfirmTimer = 0;
+  private killConfirmHeadshot = false;
+  private damagePopups: DamageNumberPopup[] = [];
+  private damagePopupSeq = 0;
+  private directionalHitAngleDeg: number | null = null;
+  private directionalHitTimer = 0;
   private titleOrbitAngle = 0.25;
   private destroyedCount = 0;
 
@@ -693,6 +823,10 @@ export class FpsEngine {
           this.playerHp = ev.hp;
           this.damageFlash = 1.0;
           this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.5);
+          const attackerEntry = ev.attackerId ? this.remotePlayers.get(ev.attackerId) : undefined;
+          if (attackerEntry) {
+            this.triggerDirectionalHit(attackerEntry.state.x, attackerEntry.state.z);
+          }
           this.audio.playPlayerHurt();
           this.pushHud(true);
         } else {
@@ -737,6 +871,8 @@ export class FpsEngine {
         if (ev.victimId === this.mpSelfId) {
           this.playerHp = 0;
           this.mpRespawning = true;
+          this.mpRespawnTimer = this.mpRoomType === 'duel_1v1' ? 2.5 : 3.0;
+          this.mpKilledByName = ev.attackerName;
           this.killStreakCount = 0;
           cancelMedkitHeal(this.medkitState);
           this.damageFlash = 1.0;
@@ -762,6 +898,8 @@ export class FpsEngine {
           this.grenadeCount = INITIAL_GRENADES;
           this.medkitState = createInitialMedkitState();
           this.mpRespawning = false;
+          this.mpRespawnTimer = 0;
+          this.mpKilledByName = null;
         } else {
           this.upsertRemotePlayer(player);
         }
@@ -769,6 +907,9 @@ export class FpsEngine {
       },
       onDuelRoundStart: (duel, players) => {
         this.applyServerDuelState(duel);
+        if (duel.round <= 1) {
+          this.firstBloodClaimed = false;
+        }
         this.duelHud.fightBannerTimer = 0;
         this.clearGrenades();
         this.arsenal = createInitialArsenal();
@@ -786,6 +927,8 @@ export class FpsEngine {
             this.player.pitch = p.pitch;
             this.playerHp = p.hp;
             this.mpRespawning = false;
+            this.mpRespawnTimer = 0;
+            this.mpKilledByName = null;
           } else {
             this.upsertRemotePlayer(p);
           }
@@ -863,6 +1006,9 @@ export class FpsEngine {
         this.medkitState = createInitialMedkitState();
         this.playerHp = PLAYER_MAX_HP;
         this.mpRespawning = false;
+        this.mpRespawnTimer = 0;
+        this.mpKilledByName = null;
+        this.firstBloodClaimed = false;
         this.clearGrenades();
         for (const p of players) {
           if (p.id === this.mpSelfId) {
@@ -930,11 +1076,26 @@ export class FpsEngine {
       this.renderer,
       this.isSoftwareGl,
     );
-    this.obstacles = result.obstacles;
+    this.tdmArenaRoot = result.root;
+    this.tdmStaticObstacles = result.obstacles;
+    this.tdmShootables = result.shootableMeshes;
+    this.staticObstacles = result.obstacles;
+    this.obstacles = [...this.staticObstacles];
     this.arenaShootables = result.shootableMeshes;
     this.arenaLighting = result.lighting;
     this.disposables.push(...result.disposables);
     this.shadowTexture = shadowTexture;
+
+    // Pre-build OpenStrike Foundry & OpenSF Desert Camp 3D arenas (hidden until selected)
+    const foundryAniso = Math.min(8, Math.max(1, this.renderer.capabilities.getMaxAnisotropy()));
+    this.foundryArena = buildFoundryArena(!this.isSoftwareGl, foundryAniso);
+    this.foundryArena.group.visible = false;
+    this.scene.add(this.foundryArena.group);
+
+    this.desertCampArena = buildDesertCampArena(!this.isSoftwareGl, foundryAniso);
+    this.desertCampArena.group.visible = false;
+    this.scene.add(this.desertCampArena.group);
+    document.body.dataset.cameraView = this.cameraView;
 
     // Volumetric fog sheets, angled sunbeam god-rays, and GPU atmospheric lighting particles
     this.arenaAtmosphere = createArenaAtmosphere(this.graphicsMode);
@@ -1140,6 +1301,17 @@ export class FpsEngine {
       }
     });
 
+    // Preload the user's custom Gloowall.fbx + GlooShield_D/N textures and upgrade any active walls
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    void preloadGlooWallTemplate(maxAniso).then((tpl) => {
+      if (this.disposed || !tpl) return;
+      for (const gw of this.glooWalls) {
+        if (!gw.rig.usingCustomModel) {
+          attachCustomGlooWallToRig(gw.rig, tpl, !this.isSoftwareGl);
+        }
+      }
+    });
+
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -1180,6 +1352,51 @@ export class FpsEngine {
           const clips = new Map<string, THREE.AnimationClip>();
           for (const clip of gltf.animations) {
             clips.set(clip.name, clip);
+          }
+
+          // OpenStrike LR-9 Marksman DMR GLB uses standard meters (no Godot cm-scale skeleton)
+          if (cfg.id === 'lr9_marksman') {
+            model.traverse((obj) => {
+              if ((obj as THREE.Mesh).isMesh) {
+                const m = obj as THREE.Mesh;
+                m.frustumCulled = false;
+                m.castShadow = false;
+                m.receiveShadow = false;
+              }
+            });
+
+            model.updateMatrixWorld(true);
+            const rawBox = new THREE.Box3().setFromObject(model);
+            const rawSize = new THREE.Vector3();
+            rawBox.getSize(rawSize);
+            const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 0.001);
+
+            // Orient barrel along -Z (forward downrange away from camera)
+            if (rawSize.x > rawSize.z * 1.15) {
+              model.rotation.y = -Math.PI / 2;
+            } else {
+              model.rotation.y = 0;
+            }
+            const targetLen = 0.88;
+            model.scale.setScalar(targetLen / maxDim);
+            model.updateMatrixWorld(true);
+
+            const fittedBox = new THREE.Box3().setFromObject(model);
+            const fittedCenter = new THREE.Vector3();
+            fittedBox.getCenter(fittedCenter);
+
+            const wrapper = new THREE.Group();
+            wrapper.add(model);
+            model.position.set(-fittedCenter.x, -fittedCenter.y, -fittedCenter.z);
+            wrapper.position.set(0.07, -0.055, -0.22);
+
+            entry.gltfGroup = wrapper;
+            entry.mixer = mixer;
+            entry.clips = clips;
+            entry.fallback.visible = false;
+            entry.root.add(wrapper);
+            this.applySkinToWeaponEntry(entry, this.weaponSkinId);
+            return;
           }
 
           // Pose skeleton at Shoot frame 0 (exact forward-aimed ready stance in all 3 GLTFs)
@@ -1252,6 +1469,7 @@ export class FpsEngine {
           entry.clips = clips;
           entry.fallback.visible = false;
           entry.root.add(wrapper);
+          this.applySkinToWeaponEntry(entry, this.weaponSkinId);
 
           // Hold clean ready pose immediately
           if (readyClip) {
@@ -1399,6 +1617,10 @@ export class FpsEngine {
       this.clearHeldInputs();
     } else {
       if (next === 'title') {
+        this.setActiveArena('tdm');
+        if (this.localTppRig) {
+          this.localTppRig.root.visible = false;
+        }
         this.lobbyHeroRig.root.visible = true;
         this.lobbyHeroLight.visible = true;
         this.lobbyRimLight.visible = true;
@@ -1406,6 +1628,8 @@ export class FpsEngine {
           this.camera.fov = 48;
           this.camera.updateProjectionMatrix();
         }
+      } else if (this.localTppRig) {
+        this.localTppRig.root.visible = false;
       }
       this.audio.setMusicActive(false);
       this.clearHeldInputs();
@@ -1414,7 +1638,8 @@ export class FpsEngine {
       }
     }
     const pausedByEdit =
-      next === 'playing' && shouldPauseSimulationDuringHudEdit(this.mode, this.hudEditing);
+      next === 'playing' &&
+      shouldPauseSimulationDuringHudEdit(this.mode, this.hudEditing, this.offlineBotMode !== null);
     document.body.dataset.hudEditPaused = pausedByEdit ? 'true' : 'false';
     this.pushHud(true);
   }
@@ -1422,7 +1647,8 @@ export class FpsEngine {
   public setHudEditing(editing: boolean): void {
     this.hudEditing = editing;
     const pausedByEdit =
-      this.phase === 'playing' && shouldPauseSimulationDuringHudEdit(this.mode, this.hudEditing);
+      this.phase === 'playing' &&
+      shouldPauseSimulationDuringHudEdit(this.mode, this.hudEditing, this.offlineBotMode !== null);
     document.body.dataset.hudEditPaused = pausedByEdit ? 'true' : 'false';
     if (pausedByEdit) {
       this.clearHeldInputs();
@@ -1448,10 +1674,200 @@ export class FpsEngine {
 
   public setLobbyWeapon(weaponId: WeaponId): void {
     applyLobbyHeroWeapon(this.lobbyHeroRig, weaponId);
+    applyLobbyHeroWeaponSkin(this.lobbyHeroRig, this.weaponSkinId);
     this.selectWeapon(weaponId);
     if (this.phase === 'title' && !this.disposed) {
       this.renderer.render(this.scene, this.camera);
     }
+  }
+
+  public setWeaponSkin(skinId: WeaponSkinId): void {
+    this.weaponSkinId = getWeaponSkinPreset(skinId).id;
+    applyLobbyHeroWeaponSkin(this.lobbyHeroRig, this.weaponSkinId);
+    for (const entry of this.weaponVisuals.values()) {
+      this.applySkinToWeaponEntry(entry, this.weaponSkinId);
+    }
+    if (this.phase === 'title' && !this.disposed) {
+      this.renderer.render(this.scene, this.camera);
+    }
+    this.pushHud(true);
+  }
+
+  private applySkinToWeaponEntry(entry: WeaponVisualEntry, skinId: WeaponSkinId): void {
+    const skin = getWeaponSkinPreset(skinId);
+    const primary = new THREE.Color(skin.primaryHex);
+    const accent = new THREE.Color(skin.accentHex);
+    const emissive = new THREE.Color(skin.emissiveHex);
+
+    const tintGroup = (group: THREE.Object3D | null) => {
+      if (!group) return;
+      let meshIdx = 0;
+      group.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        // Preserve player arms/hands/gloves so only the gun body receives the Evo/Mythic skin finish
+        if (/hand|arm|glove|sleeve|skin|finger|body/i.test(mesh.name)) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          const std = m as THREE.MeshStandardMaterial;
+          if (!std || !('color' in std)) continue;
+          if (std.userData._origColorHex === undefined) {
+            std.userData._origColorHex = std.color.getHex();
+            std.userData._origMetalness = std.metalness ?? 0.4;
+            std.userData._origRoughness = std.roughness ?? 0.5;
+          }
+          if (skin.tintStrength <= 0) {
+            std.color.setHex(std.userData._origColorHex as number);
+            std.metalness = std.userData._origMetalness as number;
+            std.roughness = std.userData._origRoughness as number;
+            if (std.emissive) {
+              std.emissive.setHex(0x000000);
+              std.emissiveIntensity = 0;
+            }
+          } else {
+            const baseOrig = new THREE.Color(std.userData._origColorHex as number);
+            const targetColor = meshIdx % 3 === 0 ? accent : primary;
+            std.color.copy(baseOrig).lerp(targetColor, skin.tintStrength);
+            std.metalness = skin.metalness;
+            std.roughness = skin.roughness;
+            if (std.emissive) {
+              std.emissive.copy(emissive);
+              std.emissiveIntensity =
+                meshIdx % 3 === 0 ? skin.emissiveIntensity * 1.15 : skin.emissiveIntensity * 0.4;
+            }
+          }
+          std.needsUpdate = true;
+          meshIdx++;
+        }
+      });
+    };
+
+    tintGroup(entry.fallback);
+    tintGroup(entry.gltfGroup);
+  }
+
+  private syncCombinedObstacles(): void {
+    this.obstacles = [
+      ...this.staticObstacles,
+      ...this.glooWalls.map((g) => g.logic.obstacleBox),
+    ];
+  }
+
+  private clearGlooWalls(): void {
+    for (const gw of this.glooWalls) {
+      this.scene.remove(gw.rig.group);
+      disposeGlooWallRig(gw.rig);
+    }
+    this.glooWalls = [];
+    this.syncCombinedObstacles();
+  }
+
+  private shatterGlooWall(index: number): void {
+    const gw = this.glooWalls[index];
+    if (!gw) return;
+    // Burst frost-titanium crystal shards
+    for (let i = 0; i < 16; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 2.2 + Math.random() * 5.2;
+      this.spawnParticle(
+        gw.logic.x + (Math.random() - 0.5) * 2.2,
+        0.5 + Math.random() * 1.5,
+        gw.logic.z + (Math.random() - 0.5) * 0.8,
+        Math.cos(ang) * spd,
+        2.2 + Math.random() * 3.4,
+        Math.sin(ang) * spd,
+        0.35 + Math.random() * 0.35,
+        0.16 + Math.random() * 0.14,
+        12,
+        0.55,
+        0.88,
+        1.0,
+      );
+    }
+    this.audio.playGlooWallShatter();
+    this.scene.remove(gw.rig.group);
+    disposeGlooWallRig(gw.rig);
+    this.glooWalls.splice(index, 1);
+    this.syncCombinedObstacles();
+  }
+
+  public deployGlooWall(): void {
+    if (this.phase !== 'playing' || this.hudEditing) return;
+    if (this.mode === 'multiplayer' && this.mpRespawning) return;
+    if (this.glooWallCharges <= 0 || this.glooWallCooldown > 0) return;
+
+    this.audio.unlockAndPreload();
+    const wallLogic = computeGlooWallPlacement({
+      id: ++this.glooWallIdCounter,
+      playerX: this.player.x,
+      playerZ: this.player.z,
+      playerYaw: this.player.yaw,
+    });
+    const rig = buildGlooWallRig(wallLogic, !this.isSoftwareGl);
+    this.scene.add(rig.group);
+    this.glooWalls.push({ logic: wallLogic, rig });
+    // Cap max simultaneous active Gloo Walls at 4 (recycle oldest cleanly)
+    if (this.glooWalls.length > 4) {
+      this.shatterGlooWall(0);
+    }
+    this.syncCombinedObstacles();
+
+    this.glooWallCharges = Math.max(0, this.glooWallCharges - 1);
+    this.glooWallCooldown = GLOO_WALL_COOLDOWN_SEC;
+    this.weaponKickZ = 0.04;
+    this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.14);
+    this.audio.playGlooWallDeploy();
+
+    // Ice-mist deployment sparks at ground base
+    for (let i = 0; i < 10; i++) {
+      this.spawnParticle(
+        wallLogic.x + (Math.random() - 0.5) * 2.6,
+        0.18,
+        wallLogic.z + (Math.random() - 0.5) * 0.8,
+        (Math.random() - 0.5) * 3.5,
+        1.4 + Math.random() * 2.2,
+        (Math.random() - 0.5) * 3.5,
+        0.28 + Math.random() * 0.25,
+        0.14,
+        6,
+        0.58,
+        0.92,
+        1.0,
+      );
+    }
+    this.pickupToast = {
+      id: ++this.pickupIdCounter,
+      type: 'ammo',
+      label: `GLOO WALL DEPLOYED (${this.glooWallCharges} LEFT)`,
+    };
+    this.pickupToastTimer = 1.4;
+    this.pushHud(true);
+  }
+
+  public activateScorestreak(): void {
+    if (this.phase !== 'playing' || this.hudEditing) return;
+    if (this.mode === 'multiplayer' && this.mpRespawning) return;
+    const res = activateReadyScorestreak(this.scorestreak);
+    if (res.activated === 'none') return;
+
+    this.audio.unlockAndPreload();
+    this.audio.playScorestreakActivate(res.activated);
+    if (res.healAmount > 0) {
+      const healRes = applyPlayerHeal(this.playerHp, res.healAmount);
+      this.playerHp = healRes.hp;
+    }
+    if (res.bonusGlooWalls > 0) {
+      this.glooWallCharges = Math.min(
+        GLOO_WALL_MAX_CHARGES,
+        this.glooWallCharges + res.bonusGlooWalls,
+      );
+    }
+    this.killStreakBanner =
+      res.activated === 'overdrive'
+        ? 'OVERDRIVE SURGE · +35 HP & FAST RELOAD!'
+        : 'UAV RADAR SWEEP ONLINE!';
+    this.killStreakBannerTimer = 2.6;
+    this.pushHud(true);
   }
 
   public rotateLobbyHero(deltaRadians: number): void {
@@ -1481,7 +1897,16 @@ export class FpsEngine {
       this.weaponKickRotX = -0.18;
       this.weaponKickRotZ = emoteId === 'hey' ? 0.28 : emoteId === 'clap' ? -0.24 : 0.18;
       if (this.mode === 'multiplayer' && this.mpStatus === 'connected') {
-        this.mpClient.sendEmote(emoteId);
+        if (this.offlineBotMode) {
+          // Friendly/rival bots wave or clap back in offline bot matches!
+          for (const entry of this.remotePlayers.values()) {
+            if (entry.state.alive && Math.random() < 0.55) {
+              triggerRemoteSoldierEmote(entry.rig, emoteId);
+            }
+          }
+        } else {
+          this.mpClient.sendEmote(emoteId);
+        }
       }
     }
 
@@ -1521,13 +1946,27 @@ export class FpsEngine {
     this.audio.setMix(mix);
   }
 
+  public setHitFeedback(settings: Partial<HitFeedbackSettings>): void {
+    this.audio.setHitFeedback(settings);
+  }
+
   public setHeadshotSound(id: HeadshotSoundId): void {
     this.audio.setHeadshotSound(id);
+  }
+
+  public previewHitmarkerSound(id?: HitmarkerSoundId): void {
+    this.audio.unlockAndPreload();
+    this.audio.playHitmarkerPreview(id);
   }
 
   public previewHeadshotSound(id?: HeadshotSoundId): void {
     this.audio.unlockAndPreload();
     this.audio.playHeadshotPreview(id);
+  }
+
+  public previewAnnouncerVoice(): void {
+    this.audio.unlockAndPreload();
+    this.audio.playAnnouncerPreview();
   }
 
   public previewSfxVolume(): void {
@@ -1638,7 +2077,10 @@ export class FpsEngine {
   public requestDesktopPointerLock(): void {
     if (this.phase !== 'playing') return;
     try {
-      this.renderer.domElement.requestPointerLock?.();
+      const maybePromise = this.renderer.domElement.requestPointerLock?.() as unknown;
+      if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+        void (maybePromise as Promise<unknown>).catch(() => {});
+      }
     } catch {
       // Ignored on touch devices or restricted iframes
     }
@@ -1995,8 +2437,7 @@ export class FpsEngine {
   private clearRemotePlayers(): void {
     for (const entry of this.remotePlayers.values()) {
       this.scene.remove(entry.rig.root);
-      entry.rig.nameTex.dispose();
-      entry.rig.emoteTex.dispose();
+      disposeRemoteSoldierRig(entry.rig);
     }
     this.remotePlayers.clear();
   }
@@ -2026,25 +2467,75 @@ export class FpsEngine {
   }
 
   private recordKillStreak(headshot: boolean): void {
+    const isFirstBlood = !this.firstBloodClaimed;
+    this.firstBloodClaimed = true;
+
     if (this.killStreakTimer > 0) {
       this.killStreakCount += 1;
     } else {
       this.killStreakCount = 1;
     }
     this.killStreakTimer = 5.5;
-    if (this.killStreakCount >= 4) {
-      this.killStreakBanner = 'UNSTOPPABLE · 4X STREAK!';
-      this.killStreakBannerTimer = 2.2;
-    } else if (this.killStreakCount === 3) {
-      this.killStreakBanner = 'TRIPLE KILL!';
-      this.killStreakBannerTimer = 2.0;
-    } else if (this.killStreakCount === 2) {
-      this.killStreakBanner = headshot ? 'DOUBLE HEADSHOT!' : 'DOUBLE KILL!';
-      this.killStreakBannerTimer = 1.9;
-    } else if (headshot && this.mode === 'multiplayer') {
-      this.killStreakBanner = 'CRITICAL HEADSHOT!';
-      this.killStreakBannerTimer = 1.4;
+
+    const callout = resolveKillAnnouncerCallout({
+      isFirstBlood,
+      killStreakCount: this.killStreakCount,
+      headshot,
+    });
+    this.killConfirmTimer = 0.85;
+    this.killConfirmHeadshot = headshot;
+    const streakRes = awardScorestreakKill(this.scorestreak);
+    if (this.killStreakCount % 2 === 0 && this.glooWallCharges < GLOO_WALL_MAX_CHARGES) {
+      this.glooWallCharges = Math.min(GLOO_WALL_MAX_CHARGES, this.glooWallCharges + 1);
     }
+    if (streakRes.unlocked) {
+      this.pickupToast = {
+        id: ++this.pickupIdCounter,
+        type: 'hp',
+        label:
+          streakRes.unlocked === 'overdrive'
+            ? 'OVERDRIVE SURGE READY! [X]'
+            : 'UAV RADAR READY! [X]',
+      };
+      this.pickupToastTimer = 2.6;
+    }
+    if (callout) {
+      this.killStreakBanner = callout.bannerText;
+      this.killStreakBannerTimer = callout.durationSec;
+      this.audio.playKillAnnouncer(callout.id, callout.spokenText);
+    }
+  }
+
+  private spawnDamagePopup(worldPoint: THREE.Vector3, amount: number, headshot: boolean): void {
+    const projected = worldPoint.clone().project(this.camera);
+    if (projected.z > 1) return;
+    const rawX = (projected.x * 0.5 + 0.5) * 100 + (Math.random() - 0.5) * 3.4;
+    const rawY = (-projected.y * 0.5 + 0.5) * 100 - (headshot ? 3.2 : 1.4);
+    const xPct = Math.max(10, Math.min(90, Number(rawX.toFixed(1))));
+    const yPct = Math.max(12, Math.min(86, Number(rawY.toFixed(1))));
+    this.damagePopups = [
+      ...this.damagePopups.slice(-11),
+      {
+        id: ++this.damagePopupSeq,
+        amount: Math.max(1, Math.round(amount)),
+        headshot,
+        xPct,
+        yPct,
+        ageSec: 0,
+        maxAgeSec: headshot ? 0.92 : 0.72,
+      },
+    ];
+  }
+
+  private triggerDirectionalHit(attackerX: number, attackerZ: number): void {
+    this.directionalHitAngleDeg = computeDirectionalHitAngleDeg(
+      this.player.x,
+      this.player.z,
+      this.player.yaw,
+      attackerX,
+      attackerZ,
+    );
+    this.directionalHitTimer = 1.1;
   }
 
   private upsertRemotePlayer(player: RemotePlayerState): void {
@@ -2060,8 +2551,7 @@ export class FpsEngine {
     }
     if (existing) {
       this.scene.remove(existing.rig.root);
-      existing.rig.nameTex.dispose();
-      existing.rig.emoteTex.dispose();
+      disposeRemoteSoldierRig(existing.rig);
     }
     const rig = createRemoteSoldierRig(player, this.shadowTexture, this.isSoftwareGl);
     rig.root.visible = player.alive;
@@ -2073,8 +2563,7 @@ export class FpsEngine {
     const existing = this.remotePlayers.get(playerId);
     if (!existing) return;
     this.scene.remove(existing.rig.root);
-    existing.rig.nameTex.dispose();
-    existing.rig.emoteTex.dispose();
+    disposeRemoteSoldierRig(existing.rig);
     this.remotePlayers.delete(playerId);
   }
 
@@ -2128,7 +2617,7 @@ export class FpsEngine {
     this.weaponKickRotX = -0.34;
     this.audio.playDraw(this.currentWeapon);
 
-    if (this.mode === 'multiplayer' && this.mpStatus === 'connected') {
+    if (this.mode === 'multiplayer' && this.mpStatus === 'connected' && !this.offlineBotMode) {
       this.mpClient.sendGrenadeThrow({
         grenadeId: logic.id,
         x: logic.x,
@@ -2209,7 +2698,103 @@ export class FpsEngine {
     }
   }
 
+  public toggleCameraView(): void {
+    this.setCameraView(this.cameraView === 'fpp' ? 'tpp' : 'fpp');
+  }
+
+  public setCameraView(view: CameraViewMode): void {
+    this.cameraView = view;
+    document.body.dataset.cameraView = view;
+    if (view === 'tpp' && this.phase === 'playing') {
+      this.ensureLocalTppRig();
+    } else if (this.localTppRig) {
+      this.localTppRig.root.visible = false;
+    }
+    this.pushHud(true);
+  }
+
+  public setInteractHeld(held: boolean): void {
+    this.hudHoldInteract = held;
+  }
+
+  private ensureLocalTppRig(): RemoteSoldierRig {
+    const key = `${this.mpCharacterId}:${this.mpOutfitId}`;
+    if (this.localTppRig && this.localTppCharacterKey === key) {
+      return this.localTppRig;
+    }
+    if (this.localTppRig) {
+      this.scene.remove(this.localTppRig.root);
+      disposeRemoteSoldierRig(this.localTppRig);
+    }
+    const selfState: RemotePlayerState = {
+      id: 'local_tpp_self',
+      name: this.mpPlayerName || 'OPERATIVE',
+      team: this.mpTeam,
+      characterId: this.mpCharacterId,
+      outfitId: this.mpOutfitId,
+      x: this.player.x,
+      y: this.player.y,
+      z: this.player.z,
+      yaw: this.player.yaw,
+      pitch: this.player.pitch,
+      crouch: false,
+      weaponId: this.currentWeapon,
+      hp: this.playerHp,
+      maxHp: PLAYER_MAX_HP,
+      alive: true,
+      kills: this.zombieKills,
+      deaths: 0,
+    };
+    const rig = createRemoteSoldierRig(selfState, this.shadowTexture, this.isSoftwareGl);
+    rig.nameSprite.visible = false;
+    rig.emoteSprite.visible = false;
+    this.scene.add(rig.root);
+    this.localTppRig = rig;
+    this.localTppCharacterKey = key;
+    return rig;
+  }
+
+  private setActiveArena(arena: 'tdm' | 'foundry' | 'desert_camp'): void {
+    if (this.activeArena === arena) return;
+    this.activeArena = arena;
+    const isFoundry = arena === 'foundry';
+    const isDesert = arena === 'desert_camp';
+    this.tdmArenaRoot.visible = arena === 'tdm';
+    this.foundryArena.group.visible = isFoundry;
+    this.desertCampArena.group.visible = isDesert;
+    this.staticObstacles = isDesert
+      ? this.desertCampArena.obstacles
+      : isFoundry
+        ? this.foundryArena.obstacles
+        : this.tdmStaticObstacles;
+    this.arenaShootables = isDesert
+      ? this.desertCampArena.collidableMeshes
+      : isFoundry
+        ? this.foundryArena.collidableMeshes
+        : this.tdmShootables;
+    this.syncCombinedObstacles();
+
+    // Arena-specific daylight/industrial/desert atmosphere lighting
+    if (this.arenaLighting) {
+      if (isDesert) {
+        this.arenaLighting.hemi.intensity = 1.22;
+        this.arenaLighting.sun.intensity = 2.95;
+        this.arenaLighting.fog.color.setHex(0xe8d5b8);
+      } else if (isFoundry) {
+        this.arenaLighting.hemi.intensity = 1.24;
+        this.arenaLighting.sun.intensity = 2.4;
+        this.arenaLighting.fog.color.setHex(0xc8d4e0);
+      } else {
+        this.arenaLighting.hemi.intensity = 1.12;
+        this.arenaLighting.sun.intensity = 2.75;
+        this.arenaLighting.fog.color.setHex(0xd8e2ec);
+      }
+    }
+  }
+
   public startSoloMode(): void {
+    this.setActiveArena('tdm');
+    this.bombState = createInitialBombState(false);
     this.mpClient.disconnect();
     this.clearRemotePlayers();
     this.mode = 'solo';
@@ -2230,8 +2815,15 @@ export class FpsEngine {
       weaponId?: WeaponId;
     },
   ): void {
+    this.setActiveArena('tdm');
+    this.bombState = createInitialBombState(false);
     const resolvedType: RoomType =
       options?.roomType ?? (roomCode.toUpperCase().startsWith('DUEL-') ? 'duel_1v1' : 'tdm');
+    this.offlineBotMode = null;
+    this.offlineBotMeta.clear();
+    this.offlineDuelCageTimer = 0;
+    this.offlineDuelBreakTimer = 0;
+    this.offlinePlayerRespawnTimer = 0;
     this.mode = 'multiplayer';
     this.mpRoomCode = roomCode;
     this.mpRoomType = resolvedType;
@@ -2241,6 +2833,8 @@ export class FpsEngine {
     this.mpRedScore = 0;
     this.mpBlueScore = 0;
     this.mpRespawning = false;
+    this.mpRespawnTimer = 0;
+    this.mpKilledByName = null;
     this.mpKillFeed = [];
     this.mpChatMessages = [];
     this.duelHud =
@@ -2250,6 +2844,7 @@ export class FpsEngine {
     this.tdmVictoryHud = { ...INITIAL_TDM_VICTORY };
     this.zombieKills = 0;
     this.headshots = 0;
+    this.firstBloodClaimed = false;
     this.killStreakCount = 0;
     this.killStreakBanner = null;
     this.killStreakBannerTimer = 0;
@@ -2272,13 +2867,761 @@ export class FpsEngine {
     this.setPhase('playing');
   }
 
+  /**
+   * Launches a 100% OFFLINE Bot match (1v1 Red Cage First-to-5, 2v2 Squad Bots, or 4v4 Warehouse Bots).
+   * Zero server or internet connection required!
+   */
+  public startOfflineBotMatch(
+    botMode: BotMatchMode,
+    playerName: string,
+    options?: {
+      characterId?: LobbyCharacterId;
+      outfitId?: OutfitId;
+      weaponId?: WeaponId;
+    },
+  ): void {
+    const cfg = getBotMatchConfig(botMode);
+    this.setActiveArena(
+      botMode === 'openstrike_foundry'
+        ? 'foundry'
+        : botMode === 'opensf_desert_camp'
+          ? 'desert_camp'
+          : 'tdm',
+    );
+    this.bombState = createInitialBombState(botMode === 'opensf_desert_camp');
+    this.bombBeepAccum = 0;
+    this.mpClient.disconnect();
+    this.clearZombies();
+    this.clearPickups();
+    this.clearGrenades();
+    this.clearRemotePlayers();
+    this.offlineBotMeta.clear();
+    this.offlineDuelCageTimer = 0;
+    this.offlineDuelBreakTimer = 0;
+    this.offlinePlayerRespawnTimer = 0;
+
+    this.offlineBotMode = botMode;
+    this.mode = 'multiplayer';
+    this.mpStatus = 'connected';
+    this.mpError = null;
+    this.mpSelfId = 'local_player';
+    this.mpTeam = 'red';
+    this.mpRoomCode = cfg.roomCode;
+    this.mpRoomType = cfg.roomType;
+    this.mpPlayerName = playerName || 'Operative';
+    if (options?.characterId) this.mpCharacterId = options.characterId;
+    if (options?.outfitId) this.mpOutfitId = options.outfitId;
+
+    this.mpRedScore = 0;
+    this.mpBlueScore = 0;
+    this.mpRespawning = false;
+    this.mpRespawnTimer = 0;
+    this.mpKilledByName = null;
+    this.mpKillFeed = [];
+    this.mpChatMessages = [];
+    this.tdmVictoryHud = { ...INITIAL_TDM_VICTORY, targetScore: cfg.winTarget };
+    this.zombieKills = 0;
+    this.headshots = 0;
+    this.firstBloodClaimed = false;
+    this.killStreakCount = 0;
+    this.killStreakBanner = null;
+    this.killStreakBannerTimer = 0;
+
+    this.player = createInitialPlayer();
+    this.arsenal = createInitialArsenal();
+    this.playerHp = PLAYER_MAX_HP;
+    this.damageFlash = 0;
+    this.grenadeCount = INITIAL_GRENADES;
+    this.medkitState = createInitialMedkitState();
+    this.activeHandMode = 'weapon';
+    if (botMode === 'openstrike_foundry') {
+      this.currentWeapon = 'lr9_marksman';
+    } else if (options?.weaponId) {
+      this.currentWeapon = options.weaponId;
+    }
+    this.syncHandRigVisibility();
+    this.spawnBarrels();
+
+    // Spawn all allied & enemy 3D bot soldiers using the exact Lobby Character/Outfit rigs
+    const roster = createBotSquadRoster(botMode);
+    for (const bot of roster) {
+      const state: RemotePlayerState = {
+        id: bot.id,
+        name: bot.name,
+        team: bot.team,
+        characterId: bot.characterId,
+        outfitId: bot.outfitId,
+        x: bot.spawnX,
+        y: 0,
+        z: bot.spawnZ,
+        yaw: bot.spawnYaw,
+        pitch: 0,
+        crouch: false,
+        weaponId: bot.weaponId,
+        hp: PLAYER_MAX_HP,
+        maxHp: PLAYER_MAX_HP,
+        alive: true,
+        kills: 0,
+        deaths: 0,
+      };
+      this.upsertRemotePlayer(state);
+      this.offlineBotMeta.set(bot.id, {
+        spawnIndex: bot.spawnIndex,
+        aggression: bot.aggression,
+        strafeDir: Math.random() < 0.5 ? -1 : 1,
+        strafeTimer: 1.2 + Math.random() * 1.4,
+        fireCooldown: 0.65 + Math.random() * 0.6,
+        respawnTimer: 0,
+        kills: 0,
+      });
+    }
+
+    if (botMode === 'bot_1v1') {
+      const rivalName = roster[0]?.name ?? 'VIKRAM_BOT';
+      this.duelHud = {
+        ...INITIAL_DUEL_HUD,
+        active: true,
+        phase: 'cage_countdown',
+        round: 1,
+        totalRounds: DUEL_TOTAL_ROUNDS,
+        winTarget: DUEL_WIN_TARGET,
+        cageSecondsLeft: DUEL_CAGE_SECONDS,
+        cageOpen: false,
+        redName: this.mpPlayerName,
+        blueName: rivalName,
+        redScore: 0,
+        blueScore: 0,
+        roundHistory: [],
+      };
+      this.startOfflineDuelRound(1);
+    } else {
+      this.duelHud = { ...INITIAL_DUEL_HUD };
+      const playerSpawn = getOfflineBotSpawn('red', 0, false);
+      this.player.x = playerSpawn.x;
+      this.player.y = 0;
+      this.player.z = playerSpawn.z;
+      this.player.yaw = playerSpawn.yaw;
+      this.player.pitch = 0;
+      this.player.vx = 0;
+      this.player.vz = 0;
+    }
+
+    this.setPhase('playing');
+    this.pushHud(true);
+  }
+
+  private startOfflineDuelRound(roundNum: number): void {
+    this.offlineDuelCageTimer = DUEL_CAGE_SECONDS;
+    this.offlineDuelBreakTimer = 0;
+    this.mpRespawning = false;
+    this.mpRespawnTimer = 0;
+    this.mpKilledByName = null;
+    this.clearGrenades();
+    cancelGrenadeCook(this.grenadeCookState);
+    cancelMedkitHeal(this.medkitState);
+
+    // Teleport player inside Red Cage & restore full combat readiness
+    this.player.x = DUEL_RED_SPAWN.x;
+    this.player.y = 0;
+    this.player.z = DUEL_RED_SPAWN.z;
+    this.player.yaw = DUEL_RED_SPAWN.yaw;
+    this.player.pitch = 0;
+    this.player.vx = 0;
+    this.player.vz = 0;
+    this.playerHp = PLAYER_MAX_HP;
+    this.damageFlash = 0;
+    this.arsenal = createInitialArsenal();
+    this.grenadeCount = INITIAL_GRENADES;
+    this.medkitState = createInitialMedkitState();
+    this.activeHandMode = 'weapon';
+    this.syncHandRigVisibility();
+
+    // Teleport enemy bot inside Blue Red Cage & restore full HP
+    for (const [botId, entry] of this.remotePlayers.entries()) {
+      entry.state.x = DUEL_BLUE_SPAWN.x;
+      entry.state.y = 0;
+      entry.state.z = DUEL_BLUE_SPAWN.z;
+      entry.state.yaw = DUEL_BLUE_SPAWN.yaw;
+      entry.state.hp = PLAYER_MAX_HP;
+      entry.state.alive = true;
+      entry.rig.root.visible = true;
+      entry.rig.root.position.set(DUEL_BLUE_SPAWN.x, 0, DUEL_BLUE_SPAWN.z);
+      const meta = this.offlineBotMeta.get(botId);
+      if (meta) {
+        meta.fireCooldown = 0.7;
+        meta.respawnTimer = 0;
+      }
+    }
+
+    this.duelHud = {
+      ...this.duelHud,
+      active: true,
+      phase: 'cage_countdown',
+      round: roundNum,
+      cageSecondsLeft: DUEL_CAGE_SECONDS,
+      cageOpen: false,
+      redScore: this.mpRedScore,
+      blueScore: this.mpBlueScore,
+      fightBannerTimer: 0,
+    };
+    this.pushHud(true);
+  }
+
+  private resolveOfflineDuelRound(
+    winnerTeam: TeamId,
+    winnerName: string,
+    loserName: string,
+    weaponLabel: string,
+    headshot: boolean,
+  ): void {
+    const outcome = evaluateDuelRoundOutcome({
+      redScore: this.mpRedScore,
+      blueScore: this.mpBlueScore,
+      winnerTeam,
+      currentRound: this.duelHud.round,
+      totalRounds: DUEL_TOTAL_ROUNDS,
+      winTarget: DUEL_WIN_TARGET,
+    });
+
+    this.mpRedScore = outcome.nextRedScore;
+    this.mpBlueScore = outcome.nextBlueScore;
+    const nextHistory = [...this.duelHud.roundHistory, winnerTeam];
+    const matchWinnerName =
+      outcome.matchWinnerTeam === 'red'
+        ? this.duelHud.redName
+        : outcome.matchWinnerTeam === 'blue'
+          ? this.duelHud.blueName
+          : null;
+
+    this.duelHud = {
+      ...this.duelHud,
+      phase: outcome.isMatchOver ? 'match_end' : 'round_end',
+      redScore: this.mpRedScore,
+      blueScore: this.mpBlueScore,
+      roundHistory: nextHistory,
+      lastRoundWinnerName: winnerName,
+      lastRoundWinnerTeam: winnerTeam,
+      lastRoundLoserName: loserName,
+      lastRoundWeapon: weaponLabel,
+      lastRoundHeadshot: headshot,
+      matchWinnerTeam: outcome.matchWinnerTeam,
+      matchWinnerName,
+      fightBannerTimer: 0,
+    };
+
+    if (outcome.isMatchOver) {
+      this.offlineDuelBreakTimer = 0;
+      this.releaseInputForOverlay();
+      this.audio.playMatchVictory(outcome.matchWinnerTeam === 'red');
+    } else {
+      // Show animated 1-0 / 4-1 scoreboard briefly, then auto-start the next round inside Red Cages!
+      this.audio.playRoundBanner(winnerTeam === 'red');
+      this.offlineDuelBreakTimer = 3.1;
+    }
+
+    this.pushHud(true);
+  }
+
+  private finishOfflineTdmMatch(winnerTeam: TeamId): void {
+    if (!this.offlineBotMode) return;
+    const cfg = getBotMatchConfig(this.offlineBotMode);
+    let mvpName = this.mpPlayerName;
+    let mvpKills = this.zombieKills;
+    let mvpTeam: TeamId = 'red';
+
+    for (const [botId, entry] of this.remotePlayers.entries()) {
+      const k = this.offlineBotMeta.get(botId)?.kills ?? 0;
+      if (k > mvpKills) {
+        mvpKills = k;
+        mvpName = entry.state.name;
+        mvpTeam = entry.state.team;
+      }
+    }
+
+    this.tdmVictoryHud = {
+      active: true,
+      winnerTeam,
+      redScore: this.mpRedScore,
+      blueScore: this.mpBlueScore,
+      targetScore: cfg.winTarget,
+      mvpName,
+      mvpKills,
+      mvpTeam,
+    };
+    this.releaseInputForOverlay();
+    this.audio.playMatchVictory(winnerTeam === 'red');
+    this.pushHud(true);
+  }
+
+  private pushOfflineKillFeed(
+    attackerName: string,
+    attackerTeam: TeamId,
+    victimName: string,
+    victimTeam: TeamId,
+    weapon: string,
+    headshot: boolean,
+  ): void {
+    const now = performance.now();
+    const combined: KillFeedEntry[] = [
+      {
+        id: ++this.mpKillFeedIdCounter,
+        attackerName,
+        attackerTeam,
+        victimName,
+        victimTeam,
+        weapon,
+        headshot,
+        timestamp: now,
+      },
+      ...this.mpKillFeed,
+    ];
+    this.mpKillFeed = reconcileKillFeedItems(combined, now).items;
+  }
+
+  private applyOfflineDamage(
+    attackerId: string,
+    victimId: string,
+    damage: number,
+    weaponLabel: string,
+    headshot: boolean,
+  ): void {
+    if (!this.offlineBotMode || damage <= 0) return;
+    if (this.offlineBotMode === 'bot_1v1' && this.duelHud.phase !== 'fighting') return;
+    if (this.offlineBotMode !== 'bot_1v1' && this.tdmVictoryHud.active) return;
+
+    const attackerIsPlayer = attackerId === 'local_player';
+    const attackerBot = attackerIsPlayer ? null : this.remotePlayers.get(attackerId);
+    const attackerName = attackerIsPlayer
+      ? this.mpPlayerName
+      : attackerBot?.state.name ?? 'BOT';
+    const attackerTeam: TeamId = attackerIsPlayer
+      ? 'red'
+      : attackerBot?.state.team ?? 'blue';
+
+    // Victim = Local Player
+    if (victimId === 'local_player') {
+      if (this.mpRespawning || this.playerHp <= 0) return;
+      const dmgRes = applyPlayerDamage(this.playerHp, damage);
+      this.playerHp = dmgRes.hp;
+      this.damageFlash = Math.min(1, this.damageFlash + 0.45);
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.28);
+      if (attackerBot) {
+        this.triggerDirectionalHit(attackerBot.state.x, attackerBot.state.z);
+      }
+      this.audio.playPlayerHurt();
+
+      if (dmgRes.dead) {
+        this.pushOfflineKillFeed(attackerName, attackerTeam, this.mpPlayerName, 'red', weaponLabel, headshot);
+        this.mpKilledByName = attackerName;
+        this.killStreakCount = 0;
+        cancelMedkitHeal(this.medkitState);
+        if (attackerBot) {
+          const meta = this.offlineBotMeta.get(attackerId);
+          if (meta) meta.kills += 1;
+        }
+        if (this.offlineBotMode === 'bot_1v1') {
+          this.mpRespawning = true;
+          this.resolveOfflineDuelRound('blue', attackerName, this.mpPlayerName, weaponLabel, headshot);
+        } else {
+          const cfg = getBotMatchConfig(this.offlineBotMode);
+          this.mpBlueScore += 1;
+          this.mpRespawning = true;
+          this.offlinePlayerRespawnTimer = cfg.respawnDelaySec;
+          if (this.mpBlueScore >= cfg.winTarget) {
+            this.finishOfflineTdmMatch('blue');
+          }
+        }
+      }
+      this.pushHud(true);
+      return;
+    }
+
+    // Victim = Offline Bot
+    const victimEntry = this.remotePlayers.get(victimId);
+    if (!victimEntry || !victimEntry.state.alive) return;
+    if (victimEntry.state.team === attackerTeam && attackerId !== victimId) return;
+
+    victimEntry.state.hp = Math.max(0, Math.round(victimEntry.state.hp - damage));
+    if (victimEntry.state.hp <= 0) {
+      victimEntry.state.alive = false;
+      victimEntry.rig.root.visible = false;
+      const winnerTeam: TeamId =
+        attackerId !== victimId
+          ? attackerTeam
+          : victimEntry.state.team === 'red'
+            ? 'blue'
+            : 'red';
+      const killerName = attackerId !== victimId ? attackerName : this.mpPlayerName;
+
+      if (attackerIsPlayer && victimEntry.state.team !== 'red') {
+        this.zombieKills += 1;
+        if (headshot) this.headshots += 1;
+        this.audio.playZombieDeath();
+        this.recordKillStreak(headshot);
+      } else if (attackerBot && attackerId !== victimId) {
+        const meta = this.offlineBotMeta.get(attackerId);
+        if (meta) meta.kills += 1;
+      }
+
+      this.pushOfflineKillFeed(
+        killerName,
+        winnerTeam,
+        victimEntry.state.name,
+        victimEntry.state.team,
+        weaponLabel,
+        headshot,
+      );
+
+      if (this.offlineBotMode === 'bot_1v1') {
+        this.resolveOfflineDuelRound(
+          winnerTeam,
+          killerName,
+          victimEntry.state.name,
+          weaponLabel,
+          headshot,
+        );
+      } else {
+        const cfg = getBotMatchConfig(this.offlineBotMode);
+        if (winnerTeam === 'red') this.mpRedScore += 1;
+        else this.mpBlueScore += 1;
+        const victimMeta = this.offlineBotMeta.get(victimId);
+        if (victimMeta) {
+          victimMeta.respawnTimer = cfg.respawnDelaySec;
+        }
+        if (this.mpRedScore >= cfg.winTarget) {
+          this.finishOfflineTdmMatch('red');
+        } else if (this.mpBlueScore >= cfg.winTarget) {
+          this.finishOfflineTdmMatch('blue');
+        }
+      }
+      this.pushHud(true);
+    }
+  }
+
+  private hasOfflineBotLineOfSight(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+  ): boolean {
+    const dx = toX - fromX;
+    const dz = toZ - fromZ;
+    if (Math.hypot(dx, dz) < 1.2) return true;
+    // Fast 2D slab segment-vs-AABB intersection against every tall solid warehouse obstacle
+    for (const box of this.obstacles) {
+      let tmin = 0;
+      let tmax = 1;
+      if (Math.abs(dx) < 1e-6) {
+        if (fromX < box.minX || fromX > box.maxX) continue;
+      } else {
+        const inv = 1 / dx;
+        let t1 = (box.minX - fromX) * inv;
+        let t2 = (box.maxX - fromX) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tmin = Math.max(tmin, t1);
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) continue;
+      }
+      if (Math.abs(dz) < 1e-6) {
+        if (fromZ < box.minZ || fromZ > box.maxZ) continue;
+      } else {
+        const inv = 1 / dz;
+        let t1 = (box.minZ - fromZ) * inv;
+        let t2 = (box.maxZ - fromZ) * inv;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        tmin = Math.max(tmin, t1);
+        tmax = Math.min(tmax, t2);
+        if (tmin > tmax) continue;
+      }
+      if (tmax > 0.02 && tmin < 0.98) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private resolveOfflineBotPosition(x: number, z: number): { x: number; z: number } {
+    const limitX = 22.8;
+    const limitZ = 22.8;
+    let rx = Math.max(-limitX, Math.min(limitX, x));
+    let rz = Math.max(-limitZ, Math.min(limitZ, z));
+    const radius = 0.58;
+    for (const box of this.obstacles) {
+      const minX = box.minX - radius;
+      const maxX = box.maxX + radius;
+      const minZ = box.minZ - radius;
+      const maxZ = box.maxZ + radius;
+      if (rx > minX && rx < maxX && rz > minZ && rz < maxZ) {
+        const pushLeft = rx - minX;
+        const pushRight = maxX - rx;
+        const pushBack = rz - minZ;
+        const pushFront = maxZ - rz;
+        const minPush = Math.min(pushLeft, pushRight, pushBack, pushFront);
+        if (minPush === pushLeft) rx = minX;
+        else if (minPush === pushRight) rx = maxX;
+        else if (minPush === pushBack) rz = minZ;
+        else rz = maxZ;
+      }
+    }
+    return { x: rx, z: rz };
+  }
+
+  private stepOfflineBots(dt: number, timerDt = dt): void {
+    if (!this.offlineBotMode) return;
+    const cfg = getBotMatchConfig(this.offlineBotMode);
+
+    // 1. Offline 1v1 Red Cage Round Timers (5s cage lock -> FIGHT! -> 3.1s score banner -> auto next round!)
+    if (this.offlineBotMode === 'bot_1v1') {
+      if (this.duelHud.phase === 'cage_countdown') {
+        this.offlineDuelCageTimer = Math.max(0, this.offlineDuelCageTimer - timerDt);
+        const nextSec = Math.ceil(this.offlineDuelCageTimer);
+        if (nextSec !== this.duelHud.cageSecondsLeft && nextSec > 0) {
+          this.duelHud = { ...this.duelHud, cageSecondsLeft: nextSec };
+          this.audio.playCageTick(nextSec);
+          this.pushHud(true);
+        }
+        if (this.offlineDuelCageTimer <= 0) {
+          this.duelHud = {
+            ...this.duelHud,
+            phase: 'fighting',
+            cageSecondsLeft: 0,
+            cageOpen: true,
+            fightBannerTimer: 1.6,
+          };
+          this.audio.playCageOpen();
+          this.pushHud(true);
+        }
+      } else if (this.duelHud.phase === 'round_end' && this.offlineDuelBreakTimer > 0) {
+        this.offlineDuelBreakTimer = Math.max(0, this.offlineDuelBreakTimer - timerDt);
+        if (this.offlineDuelBreakTimer <= 0) {
+          this.startOfflineDuelRound(this.duelHud.round + 1);
+          return;
+        }
+      }
+    } else {
+      // 2. Offline 2v2 / 4v4 Player & Bot Respawn Timers
+      if (this.tdmVictoryHud.active) return;
+
+      if (this.mpRespawning) {
+        this.offlinePlayerRespawnTimer = Math.max(0, this.offlinePlayerRespawnTimer - timerDt);
+        if (this.offlinePlayerRespawnTimer <= 0) {
+          const sp = getOfflineBotSpawn('red', 0, false);
+          this.player.x = sp.x;
+          this.player.y = 0;
+          this.player.z = sp.z;
+          this.player.yaw = sp.yaw;
+          this.player.pitch = 0;
+          this.player.vx = 0;
+          this.player.vz = 0;
+          this.playerHp = PLAYER_MAX_HP;
+          this.arsenal = createInitialArsenal();
+          this.grenadeCount = INITIAL_GRENADES;
+          this.mpRespawning = false;
+          this.mpRespawnTimer = 0;
+          this.mpKilledByName = null;
+          this.pushHud(true);
+        }
+      }
+
+      for (const [botId, entry] of this.remotePlayers.entries()) {
+        const meta = this.offlineBotMeta.get(botId);
+        if (!entry.state.alive && meta) {
+          meta.respawnTimer = Math.max(0, meta.respawnTimer - timerDt);
+          if (meta.respawnTimer <= 0) {
+            const sp = getOfflineBotSpawn(entry.state.team, meta.spawnIndex, false);
+            entry.state.x = sp.x;
+            entry.state.y = 0;
+            entry.state.z = sp.z;
+            entry.state.yaw = sp.yaw;
+            entry.state.hp = PLAYER_MAX_HP;
+            entry.state.alive = true;
+            entry.rig.root.visible = true;
+            entry.rig.root.position.set(sp.x, 0, sp.z);
+            meta.fireCooldown = 0.65;
+          }
+        }
+      }
+    }
+
+    if (this.offlineBotMode === 'bot_1v1' && (this.duelHud.phase === 'round_end' || this.duelHud.phase === 'match_end')) {
+      return;
+    }
+
+    const lockedInCage = this.offlineBotMode === 'bot_1v1' && !this.duelHud.cageOpen;
+
+    // 3. Build combatant list (local player + all bots)
+    const targets: BotCombatantSnapshot[] = [
+      {
+        id: 'local_player',
+        team: 'red',
+        x: this.player.x,
+        z: this.player.z,
+        alive: !this.mpRespawning && this.playerHp > 0,
+      },
+    ];
+    for (const [botId, entry] of this.remotePlayers.entries()) {
+      targets.push({
+        id: botId,
+        team: entry.state.team,
+        x: entry.state.x,
+        z: entry.state.z,
+        alive: entry.state.alive,
+      });
+    }
+
+    // 4. Tick every living Bot's tactical AI movement, separation & combat!
+    for (const [botId, entry] of this.remotePlayers.entries()) {
+      if (!entry.state.alive) continue;
+      const meta = this.offlineBotMeta.get(botId);
+      if (!meta) continue;
+
+      meta.strafeTimer -= dt;
+      if (meta.strafeTimer <= 0) {
+        meta.strafeDir *= -1;
+        meta.strafeTimer = 1.1 + Math.random() * 1.5;
+      }
+
+      // Preview nearest enemy to evaluate real obstacle LOS before firing
+      let previewTarget: BotCombatantSnapshot | null = null;
+      let previewDist = Number.POSITIVE_INFINITY;
+      for (const t of targets) {
+        if (!t.alive || t.id === botId || t.team === entry.state.team) continue;
+        const d = Math.hypot(t.x - entry.state.x, t.z - entry.state.z);
+        if (d < previewDist) {
+          previewDist = d;
+          previewTarget = t;
+        }
+      }
+
+      const hasLos =
+        previewTarget !== null &&
+        this.hasOfflineBotLineOfSight(entry.state.x, entry.state.z, previewTarget.x, previewTarget.z);
+
+      const decision = stepBotTacticalDecision({
+        bot: {
+          id: botId,
+          team: entry.state.team,
+          x: entry.state.x,
+          z: entry.state.z,
+          yaw: entry.state.yaw,
+          strafeDir: meta.strafeDir,
+          aggression: meta.aggression,
+          fireCooldown: meta.fireCooldown,
+          weaponId: entry.state.weaponId,
+        },
+        targets,
+        lockedInCage,
+        dt,
+        hasLineOfSight: hasLos,
+        randomRoll: Math.random(),
+      });
+
+      meta.fireCooldown = decision.nextFireCooldown;
+      entry.state.crouch = decision.crouch;
+
+      // Smooth yaw tracking toward target
+      let dyaw = decision.desiredYaw - entry.state.yaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      entry.state.yaw += dyaw * Math.min(1, dt * 8.5);
+
+      // Move bot + keep peer bots separated so squads fan out naturally
+      if (!lockedInCage) {
+        let sepX = 0;
+        let sepZ = 0;
+        for (const [otherId, other] of this.remotePlayers.entries()) {
+          if (otherId === botId || !other.state.alive) continue;
+          const dx = entry.state.x - other.state.x;
+          const dz = entry.state.z - other.state.z;
+          const d = Math.hypot(dx, dz);
+          if (d > 0.001 && d < 2.2) {
+            const push = (2.2 - d) * 2.5;
+            sepX += (dx / d) * push;
+            sepZ += (dz / d) * push;
+          }
+        }
+        const nextX = entry.state.x + (decision.moveVx + sepX) * dt;
+        const nextZ = entry.state.z + (decision.moveVz + sepZ) * dt;
+        const resolved = this.resolveOfflineBotPosition(nextX, nextZ);
+        entry.state.x = resolved.x;
+        entry.state.z = resolved.z;
+      } else {
+        const clamped = clampPlayerInsideRedCage(entry.state.x, entry.state.z, entry.state.team);
+        entry.state.x = clamped.x;
+        entry.state.z = clamped.z;
+      }
+
+      // Execute tactical gunfire (tracer + muzzle flash + authoritative local damage)
+      if (decision.shouldFire && decision.targetId && previewTarget) {
+        entry.rig.muzzleTimer = 0.085;
+        const jitterX = decision.hitConfirmed ? 0 : (Math.random() - 0.5) * 1.4;
+        const jitterY = decision.hitConfirmed ? (decision.isHeadshot ? 1.55 : 1.15) : 1.0 + Math.random() * 0.9;
+        const jitterZ = decision.hitConfirmed ? 0 : (Math.random() - 0.5) * 1.4;
+        this.spawnTracer(
+          new THREE.Vector3(entry.state.x, 1.35, entry.state.z),
+          new THREE.Vector3(previewTarget.x + jitterX, jitterY, previewTarget.z + jitterZ),
+        );
+        const distToPlayer = Math.hypot(entry.state.x - this.player.x, entry.state.z - this.player.z);
+        if (distToPlayer < 26) {
+          this.audio.playShoot(entry.state.weaponId);
+        }
+        if (decision.hitConfirmed && decision.damage > 0) {
+          const weaponLabel = getWeaponConfig(entry.state.weaponId).label;
+          this.applyOfflineDamage(
+            botId,
+            decision.targetId,
+            decision.damage,
+            weaponLabel,
+            decision.isHeadshot,
+          );
+          // Stop loop early if this kill just ended the round or match!
+          if (
+            (cfg.roomType === 'duel_1v1' && this.duelHud.phase !== 'fighting') ||
+            (cfg.roomType === 'tdm' && this.tdmVictoryHud.active)
+          ) {
+            return;
+          }
+        }
+      }
+    }
+  }
+
   public requestDuelRematch(): void {
+    if (this.offlineBotMode === 'bot_1v1') {
+      this.startOfflineBotMatch('bot_1v1', this.mpPlayerName, {
+        characterId: this.mpCharacterId,
+        outfitId: this.mpOutfitId,
+        weaponId: this.currentWeapon,
+      });
+      return;
+    }
     if (this.mode === 'multiplayer' && this.mpRoomType === 'duel_1v1') {
       this.mpClient.sendDuelRematch();
     }
   }
 
   public requestTdmRematch(): void {
+    if (
+      this.offlineBotMode === 'bot_2v2' ||
+      this.offlineBotMode === 'bot_4v4' ||
+      this.offlineBotMode === 'openstrike_foundry' ||
+      this.offlineBotMode === 'opensf_desert_camp'
+    ) {
+      this.startOfflineBotMatch(this.offlineBotMode, this.mpPlayerName, {
+        characterId: this.mpCharacterId,
+        outfitId: this.mpOutfitId,
+        weaponId: this.currentWeapon,
+      });
+      return;
+    }
     if (this.mode === 'multiplayer' && this.mpRoomType === 'tdm') {
       this.mpClient.sendTdmRematch();
     }
@@ -2339,6 +3682,19 @@ export class FpsEngine {
     this.pushHud(true);
   }
 
+  /**
+   * Preview helper to inspect the Full-Screen Red Elimination + "RESPAWNING..." screen cleanly.
+   */
+  public previewEliminationRespawn(playerName = 'OM_PRO', killerName = 'KABIR_BOT'): void {
+    this.startOfflineBotMatch('bot_4v4', playerName);
+    this.playerHp = 0;
+    this.mpRespawning = true;
+    this.offlinePlayerRespawnTimer = 8.0;
+    this.mpKilledByName = killerName;
+    this.damageFlash = 1.0;
+    this.pushHud(true);
+  }
+
   public sendRoomChat(text: string): void {
     const cleaned = sanitizeChatMessage(text);
     if (!cleaned) return;
@@ -2351,14 +3707,23 @@ export class FpsEngine {
     this.mpClient.disconnect();
     this.clearRemotePlayers();
     this.clearGrenades();
+    this.offlineBotMode = null;
+    this.offlineBotMeta.clear();
+    this.offlineDuelCageTimer = 0;
+    this.offlineDuelBreakTimer = 0;
+    this.offlinePlayerRespawnTimer = 0;
     this.mode = 'solo';
     this.mpRoomType = 'tdm';
     this.duelHud = { ...INITIAL_DUEL_HUD };
     this.tdmVictoryHud = { ...INITIAL_TDM_VICTORY };
     this.mpSelfId = null;
     this.mpRespawning = false;
+    this.mpRespawnTimer = 0;
+    this.mpKilledByName = null;
     this.mpKillFeed = [];
     this.mpChatMessages = [];
+    this.bombState = createInitialBombState(false);
+    this.setActiveArena('tdm');
     this.resetSession();
     this.setPhase('title');
   }
@@ -2374,8 +3739,26 @@ export class FpsEngine {
     this.damageFlash = 0;
     this.grenadeCount = INITIAL_GRENADES;
     this.medkitState = createInitialMedkitState();
+    this.glooWallCharges = GLOO_WALL_START_CHARGES;
+    this.glooWallCooldown = 0;
+    this.slideState = createInitialSlideState();
+    this.wasCrouchHeld = false;
+    this.scorestreak = createInitialScorestreakState();
+    this.clearGlooWalls();
     this.zombieKills = 0;
     this.headshots = 0;
+    this.firstBloodClaimed = false;
+    this.killStreakCount = 0;
+    this.killStreakTimer = 0;
+    this.killStreakBanner = null;
+    this.killStreakBannerTimer = 0;
+    this.killConfirmTimer = 0;
+    this.killConfirmHeadshot = false;
+    this.damagePopups = [];
+    this.directionalHitAngleDeg = null;
+    this.directionalHitTimer = 0;
+    this.mpRespawnTimer = 0;
+    this.mpKilledByName = null;
     this.pickupToast = null;
     this.pickupToastTimer = 0;
     this.clearPickups();
@@ -2405,6 +3788,7 @@ export class FpsEngine {
     this.mouseDownRight = false;
     this.desktopJumpQueued = false;
     this.desktopFireQueued = false;
+    this.desktopSlideQueued = false;
     this.touchBridge.fireHeld = false;
     this.touchBridge.fireQueued = false;
     this.touchBridge.jumpHeld = false;
@@ -2466,12 +3850,25 @@ export class FpsEngine {
       this.selectWeapon('kriss');
     } else if (e.code === 'Digit4' || e.code === 'KeyV') {
       this.selectKnife();
+    } else if (e.code === 'Digit5') {
+      this.selectWeapon('lr9_marksman');
     } else if (e.code === 'KeyR') {
       this.triggerReload();
     } else if (e.code === 'KeyG') {
       this.equipGrenadeInHand();
     } else if (e.code === 'KeyQ') {
       this.useMedkit();
+    } else if (e.code === 'KeyF') {
+      this.deployGlooWall();
+    } else if (e.code === 'KeyX') {
+      this.activateScorestreak();
+    } else if (e.code === 'KeyZ' || e.code === 'F5') {
+      if (e.code === 'F5') e.preventDefault();
+      this.toggleCameraView();
+    } else if (e.code === 'KeyC' || e.code === 'ControlLeft' || e.code === 'ControlRight') {
+      if (!e.repeat) {
+        this.desktopSlideQueued = true;
+      }
     }
   };
 
@@ -2483,7 +3880,12 @@ export class FpsEngine {
     if (this.phase !== 'playing' || !this.pointerLocked) return;
     const prevYaw = this.player.yaw;
     const prevPitch = this.player.pitch;
-    const mouseSens = computeMouseSensitivity(this.touchBridge.touchSensitivity);
+    const isSniperScoped =
+      this.activeHandMode === 'weapon' &&
+      this.currentWeapon === 'lr9_marksman' &&
+      (this.mouseDownRight || this.touchBridge.adsActive);
+    const mouseSens =
+      computeMouseSensitivity(this.touchBridge.touchSensitivity) * (isSniperScoped ? 0.42 : 1);
     const res = applyLookDelta(this.player.yaw, this.player.pitch, e.movementX, e.movementY, mouseSens);
     this.player.yaw = res.yaw;
     this.player.pitch = res.pitch;
@@ -2784,6 +4186,26 @@ export class FpsEngine {
           }
         }
       }
+    } else if (this.offlineBotMode) {
+      // Offline Bot Mode: apply authoritative local splash damage to enemies (and self if too close)
+      for (const [botId, entry] of this.remotePlayers.entries()) {
+        if (!entry.state.alive || entry.state.team === 'red') continue;
+        const dist = Math.hypot(entry.state.x - g.logic.x, entry.state.z - g.logic.z);
+        if (dist <= GRENADE_BLAST_RADIUS) {
+          const blastDmg = computeGrenadeSplashDamage(dist);
+          if (blastDmg > 0) {
+            this.hitMarkerTimer = 0.24;
+            this.applyOfflineDamage('local_player', botId, blastDmg, 'Frag Grenade', false);
+          }
+        }
+      }
+      const selfDist = Math.hypot(this.player.x - g.logic.x, this.player.z - g.logic.z);
+      if (selfDist <= GRENADE_BLAST_RADIUS * 0.72) {
+        const selfDmg = Math.round(computeGrenadeSplashDamage(selfDist) * 0.55);
+        if (selfDmg > 0) {
+          this.applyOfflineDamage('local_player', 'local_player', selfDmg, 'Frag Grenade', false);
+        }
+      }
     } else if (g.logic.ownerId === this.mpSelfId && this.mpStatus === 'connected') {
       // Server authoritatively computes multiplayer PvP grenade splash damage
       this.mpClient.sendGrenadeDetonate(g.logic.x, g.logic.z);
@@ -2880,7 +4302,12 @@ export class FpsEngine {
         if (isHeadshot) this.headshotMarkerTimer = 0.36;
         this.audio.playZombieHit(isHeadshot);
         this.spawnBloodBurst(hit.point, normal, isHeadshot);
-        this.mpClient.sendPlayerHit(remotePlayerId, 'knife', isHeadshot);
+        if (this.offlineBotMode) {
+          const dmg = isHeadshot ? KNIFE_HEADSHOT_DAMAGE : KNIFE_DAMAGE;
+          this.applyOfflineDamage('local_player', remotePlayerId, dmg, 'Combat Knife', isHeadshot);
+        } else {
+          this.mpClient.sendPlayerHit(remotePlayerId, 'knife', isHeadshot);
+        }
       } else if (zombieId) {
         const z = this.zombies.find((item) => item.logic.id === zombieId);
         if (z && !z.logic.dead) {
@@ -3014,10 +4441,12 @@ export class FpsEngine {
     const activeBarrelColliders = this.barrelInstances
       .filter((b) => !b.logic.exploded)
       .map((b) => b.hitCollider);
+    const glooWallColliders = this.glooWalls.map((gw) => gw.rig.hitCollider);
     const targets: THREE.Object3D[] = [
       ...remoteColliders,
       ...zombieColliders,
       ...activeBarrelColliders,
+      ...glooWallColliders,
       ...this.arenaShootables,
     ];
     const hits = this.raycaster.intersectObjects(targets, false);
@@ -3038,6 +4467,7 @@ export class FpsEngine {
       const remotePlayerId = hit.object.userData?.remotePlayerId as string | undefined;
       const zombieId = hit.object.userData?.zombieId as string | undefined;
       const barrelId = hit.object.userData?.barrelId as string | undefined;
+      const glooWallId = hit.object.userData?.glooWallId as number | undefined;
 
       if (remotePlayerId && this.mode === 'multiplayer') {
         const isHeadshot = hit.object.userData?.hitZone === 'head';
@@ -3045,7 +4475,13 @@ export class FpsEngine {
         if (isHeadshot) this.headshotMarkerTimer = 0.34;
         this.audio.playZombieHit(isHeadshot);
         this.spawnBloodBurst(hit.point, normal, isHeadshot);
-        this.mpClient.sendPlayerHit(remotePlayerId, this.currentWeapon, isHeadshot);
+        const dmg = isHeadshot ? Math.round(cfg.damage * 1.9) : cfg.damage;
+        this.spawnDamagePopup(hit.point, dmg, isHeadshot);
+        if (this.offlineBotMode) {
+          this.applyOfflineDamage('local_player', remotePlayerId, dmg, cfg.label, isHeadshot);
+        } else {
+          this.mpClient.sendPlayerHit(remotePlayerId, this.currentWeapon, isHeadshot);
+        }
       } else if (zombieId) {
         const z = this.zombies.find((item) => item.logic.id === zombieId);
         if (z && !z.logic.dead) {
@@ -3063,6 +4499,7 @@ export class FpsEngine {
           }
           this.audio.playZombieHit(isHeadshot);
           this.spawnBloodBurst(hit.point, normal, isHeadshot);
+          this.spawnDamagePopup(hit.point, res.dealtDamage, isHeadshot);
           if (res.justDied) {
             if (isHeadshot) this.headshots += 1;
             this.onZombieKilled(z);
@@ -3083,6 +4520,18 @@ export class FpsEngine {
             this.detonateBarrel(barrel);
           }
         }
+      } else if (glooWallId !== undefined) {
+        const gwIdx = this.glooWalls.findIndex((item) => item.logic.id === glooWallId);
+        if (gwIdx >= 0) {
+          const gw = this.glooWalls[gwIdx];
+          gw.rig.hitFlashTimer = 0.08;
+          this.hitMarkerTimer = 0.12;
+          this.spawnSparks(hit.point, normal);
+          const dmgRes = damageGlooWall(gw.logic, cfg.damage);
+          if (dmgRes.destroyed) {
+            this.shatterGlooWall(gwIdx);
+          }
+        }
       } else {
         if (hit.object.userData?.surface === 'metal') {
           this.spawnSparks(hit.point, normal);
@@ -3098,7 +4547,7 @@ export class FpsEngine {
       this.spawnTracer(_vec3A, _vec3B);
     }
 
-    if (this.mode === 'multiplayer' && this.mpStatus === 'connected') {
+    if (this.mode === 'multiplayer' && this.mpStatus === 'connected' && !this.offlineBotMode) {
       this.mpClient.sendShoot(this.currentWeapon, tracerEnd.x, tracerEnd.y, tracerEnd.z);
     }
 
@@ -3172,7 +4621,7 @@ export class FpsEngine {
     }
 
     // Offline Solo pauses cleanly while customizing HUD buttons; Online Multiplayer keeps running live!
-    if (shouldPauseSimulationDuringHudEdit(this.mode, this.hudEditing)) {
+    if (shouldPauseSimulationDuringHudEdit(this.mode, this.hudEditing, this.offlineBotMode !== null)) {
       return;
     }
 
@@ -3205,7 +4654,55 @@ export class FpsEngine {
       this.touchBridge.lookDeltaY = 0;
     }
 
-    // Merge desktop + mobile inputs
+    // Poll OpenSF-style Xbox / DualShock 4 / DualSense controller via native Web Gamepad API
+    let gpMoveX = 0;
+    let gpMoveZ = 0;
+    let gpFire = false;
+    let gpAds = false;
+    let gpSprint = false;
+    let gpCrouch = false;
+    let gpInteract = false;
+    if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
+      const pads = navigator.getGamepads();
+      const pad = pads ? Array.from(pads).find((p) => p && p.connected) : null;
+      if (pad) {
+        gpMoveX = applyGamepadDeadzone(pad.axes[0] ?? 0);
+        gpMoveZ = applyGamepadDeadzone(pad.axes[1] ?? 0);
+        const lookX = applyGamepadDeadzone(pad.axes[2] ?? 0);
+        const lookY = applyGamepadDeadzone(pad.axes[3] ?? 0);
+        if (lookX !== 0 || lookY !== 0) {
+          const isScoped =
+            this.activeHandMode === 'weapon' &&
+            this.currentWeapon === 'lr9_marksman' &&
+            (this.mouseDownRight || this.touchBridge.adsActive || (pad.buttons[6]?.value ?? 0) > 0.35);
+          const turnRate = (isScoped ? 1.1 : 2.6) * clampedDt;
+          this.player.yaw -= lookX * turnRate;
+          this.player.pitch = Math.max(-1.42, Math.min(1.42, this.player.pitch - lookY * turnRate * 0.78));
+        }
+        gpAds = (pad.buttons[6]?.value ?? 0) > 0.35; // LT / L2
+        gpFire = (pad.buttons[7]?.value ?? 0) > 0.35; // RT / R2
+        gpSprint = Boolean(pad.buttons[10]?.pressed); // L3 click
+        gpCrouch = Boolean(pad.buttons[1]?.pressed); // B / Circle
+        gpInteract = Boolean(pad.buttons[2]?.pressed); // X / Square
+
+        const curBtns = pad.buttons.map((b) => Boolean(b?.pressed));
+        const justPressed = (idx: number) => Boolean(curBtns[idx] && !this.gpPrevButtons[idx]);
+        if (justPressed(0)) this.desktopJumpQueued = true; // A / Cross
+        if (justPressed(1)) this.desktopSlideQueued = true; // B / Circle slide tap
+        if (justPressed(2) && !this.bombState.nearbySite) this.triggerReload(); // X / Square reload
+        if (justPressed(3)) this.toggleCameraView(); // Y / Triangle FPP/TPP toggle
+        if (justPressed(4) || justPressed(5)) {
+          // LB / RB cycle weapon
+          const order: WeaponId[] = ['mk_23', 'glock_17', 'kriss', 'lr9_marksman'];
+          const idx = order.indexOf(this.currentWeapon);
+          const step = justPressed(5) ? 1 : -1;
+          this.selectWeapon(order[(idx + step + order.length) % order.length]);
+        }
+        this.gpPrevButtons = curBtns;
+      }
+    }
+
+    // Merge desktop + mobile + controller inputs
     const keyX =
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
@@ -3213,18 +4710,54 @@ export class FpsEngine {
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0) -
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0);
 
-    const moveX = Math.max(-1, Math.min(1, keyX + this.touchBridge.moveX));
-    const moveZ = Math.max(-1, Math.min(1, keyZ + this.touchBridge.moveY));
+    const moveX = Math.max(-1, Math.min(1, keyX + this.touchBridge.moveX + gpMoveX));
+    const moveZ = Math.max(-1, Math.min(1, keyZ + this.touchBridge.moveY + gpMoveZ));
     const sprintHeld =
       this.keys.has('ShiftLeft') ||
       this.keys.has('ShiftRight') ||
       this.touchBridge.sprint ||
-      this.touchBridge.autoSprint;
+      this.touchBridge.autoSprint ||
+      gpSprint;
     const crouchHeld =
       this.keys.has('ControlLeft') ||
       this.keys.has('ControlRight') ||
       this.keys.has('KeyC') ||
-      this.touchBridge.crouch;
+      this.touchBridge.crouch ||
+      gpCrouch;
+    const crouchJustPressed = (crouchHeld && !this.wasCrouchHeld) || this.desktopSlideQueued;
+    this.wasCrouchHeld = crouchHeld;
+    this.desktopSlideQueued = false;
+
+    // BGMI Tactical Power Slide: tapping Crouch while moving forward surges low & fast!
+    if (
+      crouchJustPressed &&
+      tryTriggerTacticalSlide(this.slideState, {
+        onGround: this.player.onGround,
+        isMovingForward: moveZ < -0.25,
+        yaw: this.player.yaw,
+      })
+    ) {
+      this.audio.playTacticalSlide();
+      for (let i = 0; i < 6; i++) {
+        this.spawnParticle(
+          this.player.x + (Math.random() - 0.5) * 0.5,
+          0.12,
+          this.player.z + (Math.random() - 0.5) * 0.5,
+          (Math.random() - 0.5) * 2.2,
+          0.8 + Math.random() * 1.4,
+          (Math.random() - 0.5) * 2.2,
+          0.25,
+          0.11,
+          5,
+          0.76,
+          0.74,
+          0.68,
+        );
+      }
+      this.pushHud(true);
+    }
+
+    const slideStep = stepTacticalSlide(this.slideState, clampedDt);
     const jumpPressed =
       this.desktopJumpQueued || this.touchBridge.jumpQueued || this.touchBridge.jumpHeld;
     this.desktopJumpQueued = false;
@@ -3233,15 +4766,169 @@ export class FpsEngine {
     const moveResult = stepPlayerMovement(
       this.player,
       {
-        moveX,
-        moveZ,
-        sprint: sprintHeld,
-        crouch: crouchHeld,
+        moveX: slideStep.active ? 0 : moveX,
+        moveZ: slideStep.active ? -1 : moveZ,
+        sprint: slideStep.active ? true : sprintHeld,
+        crouch: slideStep.active ? true : crouchHeld,
         jumpPressed,
       },
       this.obstacles,
       clampedDt,
     );
+
+    // Apply extra forward tactical slide surge boost smoothly clamped against arena obstacles
+    if (slideStep.active) {
+      const extraDist = Math.max(0, slideStep.speed - 6.0) * clampedDt;
+      const nextX = Math.max(-23.2, Math.min(23.2, this.player.x + this.slideState.dirX * extraDist));
+      const nextZ = Math.max(-38.6, Math.min(38.6, this.player.z + this.slideState.dirZ * extraDist));
+      let blocked = false;
+      for (const box of this.obstacles) {
+        if (
+          nextX > box.minX - 0.45 &&
+          nextX < box.maxX + 0.45 &&
+          nextZ > box.minZ - 0.45 &&
+          nextZ < box.maxZ + 0.45
+        ) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        this.player.x = nextX;
+        this.player.z = nextZ;
+      } else {
+        this.slideState.active = false;
+        this.slideState.timer = 0;
+      }
+    }
+
+    // Step active Free Fire Gloo Walls (pop-up, fracture emissive pulse, and lifetime shatter)
+    if (this.glooWallCooldown > 0) {
+      this.glooWallCooldown = Math.max(0, this.glooWallCooldown - clampedDt);
+    }
+    const nowSec = performance.now() * 0.001;
+    for (let i = this.glooWalls.length - 1; i >= 0; i--) {
+      const gw = this.glooWalls[i];
+      const expired = stepGlooWallLifetime(gw.logic, clampedDt);
+      if (expired) {
+        this.shatterGlooWall(i);
+      } else {
+        updateGlooWallRig(gw.rig, gw.logic, clampedDt, nowSec);
+      }
+    }
+
+    // Step Killstreak UAV Radar Sweep & Combat Overdrive timers
+    stepScorestreakState(this.scorestreak, clampedDt);
+
+    // Step OpenSF Desert Camp C4 Bomb Demolition Objective
+    if (this.bombState.active) {
+      let enemyDefusing = false;
+      if (this.bombState.phase === 'planted' && this.bombState.plantedSite) {
+        const site = DESERT_CAMP_SITES.find((s) => s.id === this.bombState.plantedSite);
+        if (site) {
+          for (const entry of this.remotePlayers.values()) {
+            if (!entry.state.alive || entry.state.team !== 'blue') continue;
+            const dx = entry.state.x - site.x;
+            const dz = entry.state.z - site.z;
+            if (dx * dx + dz * dz <= 3.6 * 3.6) {
+              enemyDefusing = true;
+              break;
+            }
+          }
+        }
+      }
+
+      const bombEv = stepBombObjective(this.bombState, clampedDt, {
+        playerX: this.player.x,
+        playerZ: this.player.z,
+        playerAlive: !this.mpRespawning && this.playerHp > 0,
+        holdingPlant: this.keys.has('KeyE') || this.hudHoldInteract || gpInteract,
+        enemyDefusing,
+      });
+
+      if (this.bombState.phase === 'planted') {
+        const beepInterval =
+          this.bombState.fuseLeft < 6 ? 0.28 : this.bombState.fuseLeft < 12 ? 0.55 : 1.0;
+        this.bombBeepAccum += clampedDt;
+        if (this.bombBeepAccum >= beepInterval) {
+          this.bombBeepAccum = 0;
+          this.audio.playBombBeep(this.bombState.fuseLeft < 6);
+        }
+      } else {
+        this.bombBeepAccum = 0;
+      }
+
+      if (bombEv.justPlanted) {
+        this.audio.playBombAnnouncement('planted');
+        this.pickupToast = {
+          id: ++this.pickupIdCounter,
+          type: 'ammo',
+          label: `C4 PLANTED AT SITE ${bombEv.justPlanted} · DEFEND!`,
+        };
+        this.pickupToastTimer = 2.6;
+        this.pushHud(true);
+      }
+      if (bombEv.justDetonated) {
+        const site = DESERT_CAMP_SITES.find((s) => s.id === bombEv.justDetonated);
+        if (site) {
+          this.audio.playExplosion();
+          this.cameraTrauma = 1.0;
+          for (let i = 0; i < 28; i++) {
+            this.spawnParticle(
+              site.x + (Math.random() - 0.5) * 2.4,
+              0.8 + Math.random() * 1.4,
+              site.z + (Math.random() - 0.5) * 2.4,
+              (Math.random() - 0.5) * 14,
+              3 + Math.random() * 11,
+              (Math.random() - 0.5) * 14,
+              0.85,
+              0.38,
+              9.5,
+              1.0,
+              0.48,
+              0.12,
+            );
+          }
+        }
+        this.audio.playBombAnnouncement('detonated');
+        this.mpRedScore += BOMB_DETONATION_BONUS_SCORE;
+        this.pickupToast = {
+          id: ++this.pickupIdCounter,
+          type: 'ammo',
+          label: `SITE ${bombEv.justDetonated} DESTROYED! +${BOMB_DETONATION_BONUS_SCORE} TEAM SCORE`,
+        };
+        this.pickupToastTimer = 3.2;
+        if (this.offlineBotMode) {
+          const cfg = getBotMatchConfig(this.offlineBotMode);
+          if (this.mpRedScore >= cfg.winTarget && !this.tdmVictoryHud.active) {
+            this.tdmVictoryHud = {
+              active: true,
+              winnerTeam: 'red',
+              redScore: this.mpRedScore,
+              blueScore: this.mpBlueScore,
+              targetScore: cfg.winTarget,
+              mvpName: this.mpPlayerName,
+              mvpTeam: 'red',
+              mvpKills: this.zombieKills,
+            };
+            this.audio.playMatchVictory(true);
+          }
+        }
+        this.pushHud(true);
+      }
+      if (bombEv.justDefused) {
+        this.audio.playBombAnnouncement('defused');
+        this.mpBlueScore += 3;
+        this.pickupToast = {
+          id: ++this.pickupIdCounter,
+          type: 'hp',
+          label: `ENEMY DEFUSED SITE ${bombEv.justDefused} C4!`,
+        };
+        this.pickupToastTimer = 2.8;
+        this.pushHud(true);
+      }
+      this.desertCampArena.update(nowSec, this.bombState);
+    }
 
     // 1v1 Red Cage Containment while cage countdown/waiting is active
     if (this.mode === 'multiplayer' && this.duelHud.active && !this.duelHud.cageOpen) {
@@ -3288,6 +4975,9 @@ export class FpsEngine {
     if (this.killStreakBannerTimer > 0) {
       this.killStreakBannerTimer = Math.max(0, this.killStreakBannerTimer - clampedDt);
       if (this.killStreakBannerTimer <= 0) this.killStreakBanner = null;
+    }
+    if (this.mpRespawning && !this.offlineBotMode && this.mpRespawnTimer > 0) {
+      this.mpRespawnTimer = Math.max(0, this.mpRespawnTimer - clampedDt);
     }
 
     if (moveResult.jumped) {
@@ -3346,7 +5036,7 @@ export class FpsEngine {
           };
           this.pickupToastTimer = 2.0;
           this.audio.playPickup('hp');
-          if (this.mode === 'multiplayer' && this.mpStatus === 'connected') {
+          if (this.mode === 'multiplayer' && this.mpStatus === 'connected' && !this.offlineBotMode) {
             this.mpClient.sendMedkitHeal();
           }
           this.pushHud(true);
@@ -3354,10 +5044,11 @@ export class FpsEngine {
       }
     }
 
-    // Weapon, Knife & V40 Mini Grenade Cook Timers
+    // Weapon, Knife & V40 Mini Grenade Cook Timers (Overdrive Surge boosts reload & recovery by +35%!)
     const wState = this.arsenal[this.currentWeapon];
     const wCfg = getWeaponConfig(this.currentWeapon);
-    const weaponDt = Math.min(dt, 0.15);
+    const overdriveScale = this.scorestreak.overdriveActiveTimer > 0 ? 1.35 : 1.0;
+    const weaponDt = Math.min(dt, 0.15) * overdriveScale;
     const timerRes = tickWeaponTimers(wState, weaponDt);
     if (timerRes.reloadCompleted) {
       this.pushHud(true);
@@ -3407,11 +5098,11 @@ export class FpsEngine {
 
     const adsActive =
       this.activeHandMode === 'weapon' &&
-      (this.mouseDownRight || this.touchBridge.adsActive) &&
+      (this.mouseDownRight || this.touchBridge.adsActive || gpAds) &&
       wState.reloadTimer <= 0 &&
       wState.drawTimer <= 0;
 
-    if (fireHeld && this.activeHandMode !== 'grenade') {
+    if ((fireHeld || gpFire) && this.activeHandMode !== 'grenade') {
       this.handleShot();
     }
 
@@ -3446,6 +5137,18 @@ export class FpsEngine {
     if (this.headshotMarkerTimer > 0) {
       this.headshotMarkerTimer = Math.max(0, this.headshotMarkerTimer - clampedDt);
     }
+    if (this.killConfirmTimer > 0) {
+      this.killConfirmTimer = Math.max(0, this.killConfirmTimer - clampedDt);
+    }
+    if (this.damagePopups.length > 0) {
+      this.damagePopups = stepDamagePopups(this.damagePopups, clampedDt);
+    }
+    if (this.directionalHitTimer > 0) {
+      this.directionalHitTimer = Math.max(0, this.directionalHitTimer - clampedDt);
+      if (this.directionalHitTimer <= 0) {
+        this.directionalHitAngleDeg = null;
+      }
+    }
     if (this.damageFlash > 0) {
       this.damageFlash = Math.max(0, this.damageFlash - clampedDt * 2.2);
     }
@@ -3468,13 +5171,84 @@ export class FpsEngine {
     const shakeX = (Math.random() - 0.5) * 0.05 * shake;
     const shakeY = (Math.random() - 0.5) * 0.05 * shake;
 
-    this.camera.position.set(
-      this.player.x + bobX * Math.cos(this.player.yaw) + shakeX,
-      this.player.y + this.player.eyeHeight + bobY + shakeY,
-      this.player.z - bobX * Math.sin(this.player.yaw),
-    );
+    // Hide first-person rifle rig while full-screen 4x Sniper Scope OR OpenSF Third-Person (TPP) is active
+    const isSniperScoped =
+      this.activeHandMode === 'weapon' && this.currentWeapon === 'lr9_marksman' && adsActive;
+    const useTpp = this.cameraView === 'tpp' && !isSniperScoped && !this.mpRespawning;
+    this.weaponRig.visible = !isSniperScoped && !useTpp;
 
-    const targetRoll = -moveX * 0.032; // ~2 degrees strafe tilt
+    if (useTpp) {
+      const rig = this.ensureLocalTppRig();
+      rig.root.visible = true;
+      updateRemoteSoldierRig(
+        rig,
+        {
+          id: 'local_tpp_self',
+          name: this.mpPlayerName || 'OPERATIVE',
+          team: this.mpTeam,
+          characterId: this.mpCharacterId,
+          outfitId: this.mpOutfitId,
+          x: this.player.x,
+          y: this.player.y,
+          z: this.player.z,
+          yaw: this.player.yaw,
+          pitch: this.player.pitch,
+          crouch: crouchHeld || slideStep.active,
+          weaponId: this.currentWeapon,
+          hp: this.playerHp,
+          maxHp: PLAYER_MAX_HP,
+          alive: true,
+          kills: this.zombieKills,
+          deaths: 0,
+        },
+        clampedDt,
+      );
+
+      // Over-the-shoulder OpenSF / BGMI Third-Person camera with obstacle collision pullback
+      const backDist = adsActive ? 1.85 : 3.25;
+      const rightOffset = 0.56;
+      const pivotY = this.player.y + this.player.eyeHeight + 0.14;
+      const sinY = Math.sin(this.player.yaw);
+      const cosY = Math.cos(this.player.yaw);
+      const cosP = Math.cos(this.player.pitch * 0.65);
+      const sinP = Math.sin(this.player.pitch * 0.65);
+
+      const desiredX = this.player.x + sinY * backDist * cosP + cosY * rightOffset;
+      const desiredY = Math.max(0.55, pivotY - sinP * backDist + 0.32);
+      const desiredZ = this.player.z + cosY * backDist * cosP - sinY * rightOffset;
+
+      this.tppRayOrigin.set(this.player.x, pivotY, this.player.z);
+      this.tppRayDir.set(desiredX - this.player.x, desiredY - pivotY, desiredZ - this.player.z);
+      const fullDist = this.tppRayDir.length();
+      let safeDist = fullDist;
+      if (fullDist > 0.05) {
+        this.tppRayDir.divideScalar(fullDist);
+        this.raycaster.set(this.tppRayOrigin, this.tppRayDir);
+        this.raycaster.far = fullDist;
+        const hits = this.raycaster.intersectObjects(this.arenaShootables, false);
+        if (hits.length > 0) {
+          safeDist = Math.max(0.75, hits[0].distance - 0.3);
+        }
+        this.raycaster.far = Infinity;
+      }
+
+      this.camera.position.set(
+        this.tppRayOrigin.x + this.tppRayDir.x * safeDist + shakeX,
+        this.tppRayOrigin.y + this.tppRayDir.y * safeDist + shakeY,
+        this.tppRayOrigin.z + this.tppRayDir.z * safeDist,
+      );
+    } else {
+      if (this.localTppRig) {
+        this.localTppRig.root.visible = false;
+      }
+      this.camera.position.set(
+        this.player.x + bobX * Math.cos(this.player.yaw) + shakeX,
+        this.player.y + this.player.eyeHeight + bobY + shakeY,
+        this.player.z - bobX * Math.sin(this.player.yaw),
+      );
+    }
+
+    const targetRoll = -moveX * 0.032 + slideStep.cameraRollRad; // Strafe + tactical slide tilt
     this.camera.rotation.y = this.player.yaw + this.recoilYaw;
     this.camera.rotation.x = Math.max(
       -1.48,
@@ -3482,8 +5256,11 @@ export class FpsEngine {
     );
     this.camera.rotation.z += (targetRoll - this.camera.rotation.z) * (1 - Math.exp(-10 * clampedDt));
 
-    // Smooth ADS FOV zoom (70 -> 40/45 matching weapon.gd)
-    const targetFov = adsActive ? wCfg.adsFov : sprintHeld && moveZ < -0.2 ? 75 : 70;
+    // Smooth ADS FOV zoom + tactical slide / Overdrive dynamic FOV widening
+    const overdriveFov = this.scorestreak.overdriveActiveTimer > 0 ? 4 : 0;
+    const targetFov = adsActive
+      ? wCfg.adsFov
+      : (sprintHeld && moveZ < -0.2 ? 75 : 70) + slideStep.fovBoostDeg + overdriveFov;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-18 * clampedDt));
       this.camera.updateProjectionMatrix();
@@ -3608,6 +5385,7 @@ export class FpsEngine {
           this.playerHp = dmgRes.hp;
           this.damageFlash = 1.0;
           this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.55);
+          this.triggerDirectionalHit(z.logic.x, z.logic.z);
           this.audio.playPlayerHurt();
           if (dmgRes.dead) {
             this.setPhase('gameover');
@@ -3662,9 +5440,12 @@ export class FpsEngine {
       }
     }
 
-    // Sync local player state & animate remote 3D soldiers in Multiplayer mode
+    // Sync local player state OR run local Offline Bot AI simulation, then animate 3D soldiers
     if (this.mode === 'multiplayer') {
-      if (this.mpStatus === 'connected' && !this.mpRespawning) {
+      if (this.offlineBotMode) {
+        const wallTimerDt = Math.min(Math.max(dt, 0), 0.25);
+        this.stepOfflineBots(clampedDt, wallTimerDt);
+      } else if (this.mpStatus === 'connected' && !this.mpRespawning) {
         this.mpClient.sendPlayerState({
           x: this.player.x,
           y: this.player.y,
@@ -3907,6 +5688,7 @@ export class FpsEngine {
       mk_23: { bullets: this.arsenal.mk_23.bullets, ammo: this.arsenal.mk_23.ammo },
       glock_17: { bullets: this.arsenal.glock_17.bullets, ammo: this.arsenal.glock_17.ammo },
       kriss: { bullets: this.arsenal.kriss.bullets, ammo: this.arsenal.kriss.ammo },
+      lr9_marksman: { bullets: this.arsenal.lr9_marksman.bullets, ammo: this.arsenal.lr9_marksman.ammo },
     };
 
     const waveDiff = computeWaveDifficulty(this.wave);
@@ -3915,7 +5697,7 @@ export class FpsEngine {
       this.player,
       this.zombies.map((z) => z.logic),
       this.pickups,
-      undefined,
+      this.scorestreak.uavActiveTimer > 0 ? 52 : undefined,
       remoteList,
     );
 
@@ -3974,6 +5756,16 @@ export class FpsEngine {
       isAds: this.activeHandMode === 'weapon' && adsActive,
       isCrouching,
       isSprinting,
+      isSliding: this.slideState.active,
+      slideCooldownLeft: Number(this.slideState.cooldown.toFixed(1)),
+      glooWallCharges: this.glooWallCharges,
+      glooWallMaxCharges: GLOO_WALL_MAX_CHARGES,
+      glooWallCooldownLeft: Number(this.glooWallCooldown.toFixed(1)),
+      scorestreakPoints: this.scorestreak.points,
+      scorestreakReady: this.scorestreak.readyType,
+      uavActiveTimer: Number(this.scorestreak.uavActiveTimer.toFixed(1)),
+      overdriveActiveTimer: Number(this.scorestreak.overdriveActiveTimer.toFixed(1)),
+      weaponSkinId: this.weaponSkinId,
       playerHp: this.playerHp,
       playerMaxHp: PLAYER_MAX_HP,
       damageFlash: this.damageFlash,
@@ -3999,6 +5791,11 @@ export class FpsEngine {
       destroyedCount: this.destroyedCount,
       hitMarkerTimer: this.hitMarkerTimer,
       headshotMarkerTimer: this.headshotMarkerTimer,
+      killConfirmTimer: this.killConfirmTimer,
+      killConfirmHeadshot: this.killConfirmHeadshot,
+      damagePopups: this.damagePopups,
+      directionalHitAngleDeg: this.directionalHitAngleDeg,
+      directionalHitTimer: this.directionalHitTimer,
       killStreakBanner: this.killStreakBanner,
       pickupToast: this.pickupToast,
       activeEmote: this.activeEmote,
@@ -4008,6 +5805,8 @@ export class FpsEngine {
         errorMessage: this.mpError,
         roomCode: this.mpRoomCode,
         roomType: this.mpRoomType,
+        isOfflineBotMatch: this.offlineBotMode !== null,
+        botMode: this.offlineBotMode,
         playerName: this.mpPlayerName,
         selfId: this.mpSelfId,
         team: this.mpTeam,
@@ -4015,6 +5814,19 @@ export class FpsEngine {
         blueScore: this.mpBlueScore,
         onlineCount: this.mpStatus === 'connected' ? this.remotePlayers.size + 1 : 0,
         respawning: this.mpRespawning,
+        respawnSecondsLeft: this.mpRespawning
+          ? Math.max(
+              0,
+              Math.ceil(
+                this.offlineBotMode
+                  ? this.offlineBotMode === 'bot_1v1'
+                    ? this.offlineDuelBreakTimer
+                    : this.offlinePlayerRespawnTimer
+                  : this.mpRespawnTimer,
+              ),
+            )
+          : 0,
+        killedByName: this.mpRespawning ? this.mpKilledByName : null,
         killFeed: this.mpKillFeed,
         chatMessages: this.mpChatMessages,
         duel: { ...this.duelHud },
@@ -4032,6 +5844,8 @@ export class FpsEngine {
         controlHintMobile: tutMeta.controlHintMobile,
         highlight: tutMeta.highlight,
       },
+      cameraView: this.cameraView,
+      bomb: { ...this.bombState },
       pointerLocked: this.pointerLocked,
     });
   }
@@ -4091,6 +5905,7 @@ export class FpsEngine {
     this.mpClient.disconnect();
     this.clearRemotePlayers();
     this.clearGrenades();
+    this.clearGlooWalls();
 
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);

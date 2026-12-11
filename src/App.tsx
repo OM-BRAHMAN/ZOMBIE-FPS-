@@ -5,6 +5,7 @@ import {
   clampCareerProfile,
   clampHitFeedback,
   clampHudLayout,
+  createInitialBombState,
   DEFAULT_AUDIO_MIX,
   DEFAULT_CAREER_PROFILE,
   DEFAULT_GRAPHICS_MODE,
@@ -12,11 +13,14 @@ import {
   DEFAULT_HUD_LAYOUT,
   DEFAULT_TOUCH_SENSITIVITY,
   detectIsTouchDevice,
+  GLOO_WALL_MAX_CHARGES,
+  GLOO_WALL_START_CHARGES,
   INITIAL_DUEL_HUD,
   INITIAL_GRENADES,
   INITIAL_MEDKITS,
   INITIAL_MINIMAP_SNAPSHOT,
   INITIAL_TDM_VICTORY,
+  isBotLobbyMode,
   PLAYER_MAX_HP,
   recordCareerMatchDelta,
   resetSingleHudControl,
@@ -26,11 +30,13 @@ import {
   shouldShowRotateOverlay,
   updateSingleHudControl,
   type AudioMixSettings,
+  type BotMatchMode,
   type CareerProfile,
   type EmoteId,
   type GraphicsModeId,
   type HeadshotSoundId,
   type HitFeedbackSettings,
+  type HitmarkerSoundId,
   type HudControlConfig,
   type HudControlId,
   type HudLayoutSettings,
@@ -39,6 +45,7 @@ import {
   type OutfitId,
   type QuickMatchMode,
   type WeaponId,
+  type WeaponSkinId,
 } from './game/fpsRules';
 import {
   SocialClient,
@@ -97,12 +104,23 @@ const INITIAL_HUD: HudSnapshot = {
     mk_23: { bullets: 12, ammo: 36 },
     glock_17: { bullets: 12, ammo: 48 },
     kriss: { bullets: 32, ammo: 64 },
+    lr9_marksman: { bullets: 8, ammo: 24 },
   },
   isReloading: false,
   reloadProgress: 0,
   isAds: false,
   isCrouching: false,
   isSprinting: false,
+  isSliding: false,
+  slideCooldownLeft: 0,
+  glooWallCharges: GLOO_WALL_START_CHARGES,
+  glooWallMaxCharges: GLOO_WALL_MAX_CHARGES,
+  glooWallCooldownLeft: 0,
+  scorestreakPoints: 0,
+  scorestreakReady: 'none',
+  uavActiveTimer: 0,
+  overdriveActiveTimer: 0,
+  weaponSkinId: 'tactical_matte',
   playerHp: PLAYER_MAX_HP,
   playerMaxHp: PLAYER_MAX_HP,
   damageFlash: 0,
@@ -128,6 +146,11 @@ const INITIAL_HUD: HudSnapshot = {
   destroyedCount: 0,
   hitMarkerTimer: 0,
   headshotMarkerTimer: 0,
+  killConfirmTimer: 0,
+  killConfirmHeadshot: false,
+  damagePopups: [],
+  directionalHitAngleDeg: null,
+  directionalHitTimer: 0,
   pickupToast: null,
   killStreakBanner: null,
   activeEmote: null,
@@ -144,10 +167,14 @@ const INITIAL_HUD: HudSnapshot = {
     blueScore: 0,
     onlineCount: 0,
     respawning: false,
+    respawnSecondsLeft: 0,
+    killedByName: null,
     killFeed: [],
     chatMessages: [],
     duel: { ...INITIAL_DUEL_HUD },
     tdmVictory: { ...INITIAL_TDM_VICTORY },
+    isOfflineBotMatch: false,
+    botMode: null,
   },
   tutorial: {
     active: false,
@@ -161,6 +188,8 @@ const INITIAL_HUD: HudSnapshot = {
     controlHintMobile: 'Push Left Joystick Forward',
     highlight: 'move',
   },
+  cameraView: 'fpp',
+  bomb: createInitialBombState(false),
   pointerLocked: false,
 };
 
@@ -488,9 +517,9 @@ export function App() {
     }
   }, [audioMix]);
 
-  // Persist & apply custom Hit Marker colors & Critical Headshot SFX
+  // Persist & apply custom Hit Marker colors, Hitmarker SFX, Headshot Chime & Announcer Audio
   useEffect(() => {
-    engineRef.current?.setHeadshotSound(hitFeedback.headshotSound);
+    engineRef.current?.setHitFeedback(hitFeedback);
     try {
       window.localStorage.setItem(HIT_FEEDBACK_STORAGE_KEY, JSON.stringify(hitFeedback));
     } catch {
@@ -558,12 +587,13 @@ export function App() {
       setHud(snapshot);
     });
     engine.setAudioMix(loadSavedAudioMix());
-    engine.setHeadshotSound(loadSavedHitFeedback().headshotSound);
+    engine.setHitFeedback(loadSavedHitFeedback());
     engine.setGraphicsMode(loadSavedGraphicsMode());
     const initialCareer = loadSavedCareerProfile();
     engine.setLobbyCharacter(initialCareer.characterId);
     engine.setLobbyOutfit(initialCareer.outfitId);
     engine.setLobbyWeapon(initialCareer.primaryWeapon);
+    engine.setWeaponSkin(initialCareer.weaponSkinId);
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
@@ -572,11 +602,34 @@ export function App() {
     const roomParam = params.get('room');
     const nameParam = params.get('name');
     const previewVictory = params.get('previewVictory');
+    const previewRespawn = params.get('previewRespawn');
 
-    if (params.get('autostart') === '1' && (previewVictory === 'duel' || previewVictory === 'tdm')) {
+    if (params.get('autostart') === '1' && previewRespawn === '1') {
+      engine.previewEliminationRespawn(
+        sanitizePlayerName(nameParam ?? initialCareer.callsign),
+        'KABIR_BOT',
+      );
+    } else if (params.get('autostart') === '1' && (previewVictory === 'duel' || previewVictory === 'tdm')) {
       engine.previewVictoryScreen(
         previewVictory,
         sanitizePlayerName(nameParam ?? initialCareer.callsign),
+      );
+    } else if (
+      params.get('autostart') === '1' &&
+      (modeParam === 'bot_1v1' ||
+        modeParam === 'bot_2v2' ||
+        modeParam === 'bot_4v4' ||
+        modeParam === 'openstrike_foundry' ||
+        modeParam === 'opensf_desert_camp')
+    ) {
+      engine.startOfflineBotMatch(
+        modeParam,
+        sanitizePlayerName(nameParam ?? initialCareer.callsign),
+        {
+          characterId: initialCareer.characterId,
+          outfitId: initialCareer.outfitId,
+          weaponId: modeParam === 'openstrike_foundry' ? 'lr9_marksman' : initialCareer.primaryWeapon,
+        },
       );
     } else if (params.get('autostart') === '1' && (modeParam === 'mp' || modeParam === 'duel')) {
       const code = sanitizeRoomCode(
@@ -734,18 +787,56 @@ export function App() {
     [],
   );
 
+  const handleStartOfflineBotMatch = useCallback((botMode: BotMatchMode) => {
+    setEditingHud(false);
+    setSettingsOpen(false);
+    setMultiplayerOpen(false);
+    setSocialOpen(false);
+    setSelectedLobbyMode(botMode);
+    lastTrackedStatsRef.current = { kills: 0, headshots: 0 };
+    const snap = careerRef.current;
+    const cleanName = sanitizePlayerName(snap.callsign);
+    setCareer((c) =>
+      recordCareerMatchDelta(
+        { ...c, callsign: cleanName },
+        { killsAdded: 0, headshotsAdded: 0, waveReached: 1, matchStarted: true },
+      ),
+    );
+    engineRef.current?.selectWeapon(snap.primaryWeapon);
+    engineRef.current?.startOfflineBotMatch(botMode, cleanName, {
+      characterId: snap.characterId,
+      outfitId: snap.outfitId,
+      weaponId: snap.primaryWeapon,
+    });
+    if (probeDeviceIsMobile()) {
+      const orientation = screen.orientation as unknown as {
+        lock?: (mode: string) => Promise<void>;
+      };
+      orientation?.lock?.('landscape')?.catch?.(() => {});
+    }
+  }, []);
+
   const handleStartQuickDuel1v1 = useCallback(() => {
     const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
     handleJoinMultiplayer(`DUEL-${suffix}`, careerRef.current.callsign, 'duel_1v1');
   }, [handleJoinMultiplayer]);
 
   const handleStartSelectedMode = useCallback(() => {
-    if (selectedLobbyMode === 'multiplayer') {
+    if (isBotLobbyMode(selectedLobbyMode)) {
+      handleStartOfflineBotMatch(selectedLobbyMode);
+    } else if (selectedLobbyMode === 'multiplayer') {
       handleJoinMultiplayer(activeRoomCode, career.callsign);
     } else {
       handleStart();
     }
-  }, [selectedLobbyMode, activeRoomCode, career.callsign, handleJoinMultiplayer, handleStart]);
+  }, [
+    selectedLobbyMode,
+    activeRoomCode,
+    career.callsign,
+    handleStartOfflineBotMatch,
+    handleJoinMultiplayer,
+    handleStart,
+  ]);
 
   // Connect real-time /ws/social once player enters the Lobby (tracks online players, friend requests & 1v1 Red Cage challenges)
   useEffect(() => {
@@ -892,6 +983,19 @@ export function App() {
     [firebaseUser],
   );
 
+  const handleSelectWeaponSkin = useCallback((weaponSkinId: WeaponSkinId) => {
+    setCareer((c) => ({ ...c, weaponSkinId }));
+    engineRef.current?.setWeaponSkin(weaponSkinId);
+  }, []);
+
+  const handleDeployGlooWall = useCallback(() => {
+    engineRef.current?.deployGlooWall();
+  }, []);
+
+  const handleActivateScorestreak = useCallback(() => {
+    engineRef.current?.activateScorestreak();
+  }, []);
+
   const handleUpdateCallsign = useCallback(
     (nextName: string) => {
       const clean = sanitizePlayerName(nextName);
@@ -1030,9 +1134,13 @@ export function App() {
 
   const handleResetSession = useCallback(() => {
     setEditingHud(false);
+    if (hud.multiplayer.isOfflineBotMatch && hud.multiplayer.botMode) {
+      handleStartOfflineBotMatch(hud.multiplayer.botMode);
+      return;
+    }
     engineRef.current?.resetSession();
     engineRef.current?.setPhase('playing');
-  }, []);
+  }, [hud.multiplayer.isOfflineBotMatch, hud.multiplayer.botMode, handleStartOfflineBotMatch]);
 
   const handleSelectWeapon = useCallback((id: WeaponId) => {
     engineRef.current?.selectWeapon(id);
@@ -1139,11 +1247,19 @@ export function App() {
   const handleChangeHitFeedback = useCallback((next: HitFeedbackSettings) => {
     const clamped = clampHitFeedback(next);
     setHitFeedback(clamped);
-    engineRef.current?.setHeadshotSound(clamped.headshotSound);
+    engineRef.current?.setHitFeedback(clamped);
+  }, []);
+
+  const handlePreviewHitmarkerSound = useCallback((sound: HitmarkerSoundId) => {
+    engineRef.current?.previewHitmarkerSound(sound);
   }, []);
 
   const handlePreviewHeadshotSound = useCallback((sound: HeadshotSoundId) => {
     engineRef.current?.previewHeadshotSound(sound);
+  }, []);
+
+  const handlePreviewAnnouncerVoice = useCallback(() => {
+    engineRef.current?.previewAnnouncerVoice();
   }, []);
 
   const handleSendRoomChat = useCallback((text: string) => {
@@ -1271,9 +1387,13 @@ export function App() {
         onSelectKnife={handleSelectKnife}
         onThrowGrenade={handleThrowGrenade}
         onUseMedkit={handleUseMedkit}
+        onDeployGlooWall={handleDeployGlooWall}
+        onActivateScorestreak={handleActivateScorestreak}
         onSkipTutorial={handleSkipTutorial}
         onSendChat={handleSendRoomChat}
         onTriggerEmote={handleTriggerEmote}
+        onToggleCameraView={() => engineRef.current?.toggleCameraView()}
+        onSetInteractHeld={(held) => engineRef.current?.setInteractHeld(held)}
         onReleaseInputForOverlay={handleReleaseInputForOverlay}
       />
 
@@ -1330,6 +1450,7 @@ export function App() {
       <HudCustomizeModal
         open={hud.phase === 'playing' && editingHud && !isPortraitBlocked}
         mode={hud.mode}
+        isOfflineBotMatch={hud.multiplayer.isOfflineBotMatch}
         layout={hudLayout}
         touchEnabled={touchEnabled}
         selectedControl={selectedHudControl}
@@ -1362,6 +1483,7 @@ export function App() {
             quickMatch={quickMatch}
             onSelectMode={setSelectedLobbyMode}
             onStartSelectedMode={handleStartSelectedMode}
+            onStartOfflineBotMatch={handleStartOfflineBotMatch}
             onStartQuickMatch={handleStartQuickMatch}
             onCancelQuickMatch={handleCancelQuickMatch}
             onDeployQuickMatchNow={handleDeployQuickMatchNow}
@@ -1382,6 +1504,7 @@ export function App() {
             onSelectCharacter={handleSelectCharacter}
             onSelectOutfit={handleSelectOutfit}
             onSelectPrimaryWeapon={handleSelectPrimaryWeapon}
+            onSelectWeaponSkin={handleSelectWeaponSkin}
             onUpdateCallsign={handleUpdateCallsign}
             onRotateHero={handleRotateHero}
             onLinkGoogleAccount={() => void handleGoogleLogin()}
@@ -1419,7 +1542,9 @@ export function App() {
           onToggleMute={handleToggleMute}
           onChangeGraphicsMode={setGraphicsMode}
           onChangeHitFeedback={handleChangeHitFeedback}
+          onPreviewHitmarkerSound={handlePreviewHitmarkerSound}
           onPreviewHeadshotSound={handlePreviewHeadshotSound}
+          onPreviewAnnouncerVoice={handlePreviewAnnouncerVoice}
           onChangeSfxVolume={handleChangeSfxVolume}
           onChangeMusicVolume={handleChangeMusicVolume}
           onOpenHudEditor={handleOpenHudEditorFromPause}

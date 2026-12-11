@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   computeCompassHeadingDeg,
+  computeDamagePopupMotion,
   createMultiTouchState,
   DEFAULT_HUD_CONTROL_CONFIG,
   EMOTE_PRESETS,
@@ -38,9 +39,13 @@ interface GameHudProps {
   onSelectKnife: () => void;
   onThrowGrenade: () => void;
   onUseMedkit: () => void;
+  onDeployGlooWall: () => void;
+  onActivateScorestreak: () => void;
   onSkipTutorial: () => void;
   onSendChat: (text: string) => void;
   onTriggerEmote: (emoteId: EmoteId) => void;
+  onToggleCameraView: () => void;
+  onSetInteractHeld: (held: boolean) => void;
   onReleaseInputForOverlay: () => void;
 }
 
@@ -52,6 +57,23 @@ const WeaponSilhouette: React.FC<{ weaponId: WeaponId; active: boolean }> = ({
   active,
 }) => {
   const opacity = active ? 0.98 : 0.62;
+  if (weaponId === 'lr9_marksman') {
+    // OpenStrike LR-9 Marksman DMR / 4x Scoped Sniper Rifle
+    return (
+      <svg
+        viewBox="0 0 128 36"
+        className="w-[70px] lg:w-[96px] h-[20px] lg:h-[26px]"
+        fill="currentColor"
+        style={{ opacity }}
+        aria-hidden="true"
+      >
+        <rect x="44" y="4" width="28" height="4.5" rx="1.2" />
+        <rect x="49" y="8" width="3" height="4" />
+        <rect x="64" y="8" width="3" height="4" />
+        <path d="M6 13h22l5-2h58v3h29v3H91v3H68l-2 10h-9l1-10H45l-5 11h-8l3-11H24l-4 5H6v-11z" />
+      </svg>
+    );
+  }
   if (weaponId === 'kriss') {
     // Kriss Vector SMG with signature angled Super-V magwell & reflex optic
     return (
@@ -118,9 +140,13 @@ export const GameHud: React.FC<GameHudProps> = ({
   onSelectKnife,
   onThrowGrenade,
   onUseMedkit,
+  onDeployGlooWall,
+  onActivateScorestreak,
   onSkipTutorial,
   onSendChat,
   onTriggerEmote,
+  onToggleCameraView,
+  onSetInteractHeld,
   onReleaseInputForOverlay,
 }) => {
   const [chatOpen, setChatOpen] = useState(false);
@@ -167,7 +193,11 @@ export const GameHud: React.FC<GameHudProps> = ({
         e.preventDefault();
         setChatOpen(false);
         setEmoteOpen((v) => !v);
-      } else if (e.code === 'KeyT' && hud.mode === 'multiplayer') {
+      } else if (
+        e.code === 'KeyT' &&
+        hud.mode === 'multiplayer' &&
+        !hud.multiplayer.isOfflineBotMatch
+      ) {
         e.preventDefault();
         setEmoteOpen(false);
         setChatOpen(true);
@@ -175,7 +205,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [hud.phase, hud.mode, editingHud]);
+  }, [hud.phase, hud.mode, hud.multiplayer.isOfflineBotMatch, editingHud]);
 
   if (hud.phase !== 'playing') return null;
 
@@ -186,6 +216,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   const weaponsCfg = getCtrl('weapons');
   const medkitCfg = getCtrl('medkit');
   const grenadeCfg = getCtrl('grenade');
+  const glooCfg = getCtrl('gloo_wall');
+  const streakCfg = getCtrl('scorestreak');
+  const chatCfg = getCtrl('chat');
+  const emoteCfg = getCtrl('emote');
 
   const fireHudTap = (
     key: string,
@@ -274,10 +308,62 @@ export const GameHud: React.FC<GameHudProps> = ({
             ? 'EMPTY'
             : hud.weaponId === 'kriss'
               ? 'AUTO'
-              : 'SINGLE';
+              : hud.weaponId === 'lr9_marksman'
+                ? '4X DMR'
+                : 'SINGLE';
+
+  const isSniperScoped =
+    hud.activeHandMode === 'weapon' &&
+    hud.weaponId === 'lr9_marksman' &&
+    hud.isAds &&
+    !hud.isReloading &&
+    !editingHud;
 
   return (
     <div className="fixed inset-0 z-30 pointer-events-none select-none">
+      {/* OpenStrike LR-9 Marksman Full-Screen 4x Tactical Sniper Scope Overlay */}
+      {isSniperScoped && (
+        <div
+          data-testid="sniper-scope-overlay"
+          aria-hidden="true"
+          className="fixed inset-0 z-10 pointer-events-none flex items-center justify-center"
+          style={{
+            background:
+              'radial-gradient(circle at center, rgba(4, 10, 18, 0) 27%, rgba(3, 7, 14, 0.25) 33%, rgba(2, 4, 8, 0.96) 35.5%, rgba(0, 0, 0, 0.99) 100%)',
+          }}
+        >
+          {/* Precision Mil-Dot Reticle SVG */}
+          <svg
+            viewBox="0 0 600 600"
+            className="w-[min(74vmin,620px)] h-[min(74vmin,620px)]"
+            fill="none"
+          >
+            {/* Outer machined optic ring */}
+            <circle cx="300" cy="300" r="286" stroke="rgba(148, 163, 184, 0.45)" strokeWidth="2.5" />
+            <circle cx="300" cy="300" r="276" stroke="rgba(15, 23, 42, 0.9)" strokeWidth="5" />
+            {/* Thin center crosshair lines */}
+            <line x1="14" y1="300" x2="586" y2="300" stroke="rgba(15, 23, 42, 0.9)" strokeWidth="1.4" />
+            <line x1="300" y1="14" x2="300" y2="586" stroke="rgba(15, 23, 42, 0.9)" strokeWidth="1.4" />
+            {/* Thick outer stadia posts */}
+            <line x1="14" y1="300" x2="175" y2="300" stroke="#020617" strokeWidth="5.5" />
+            <line x1="425" y1="300" x2="586" y2="300" stroke="#020617" strokeWidth="5.5" />
+            <line x1="300" y1="425" x2="300" y2="586" stroke="#020617" strokeWidth="5.5" />
+            {/* Mil-dot elevation & windage ticks */}
+            {[210, 240, 270, 330, 360, 390].map((pos) => (
+              <React.Fragment key={pos}>
+                <line x1={pos} y1="294" x2={pos} y2="306" stroke="#020617" strokeWidth="2" />
+                <line x1="294" y1={pos} x2="306" y2={pos} stroke="#020617" strokeWidth="2" />
+              </React.Fragment>
+            ))}
+            {/* Illuminated red center sniper dot */}
+            <circle cx="300" cy="300" r="3" fill="#ef4444" />
+            <circle cx="300" cy="300" r="6.5" stroke="rgba(239, 68, 68, 0.55)" strokeWidth="1" />
+          </svg>
+          <div className="absolute bottom-[14%] left-1/2 -translate-x-1/2 px-2.5 py-0.5 bg-stone-950/80 border border-amber-400/40 font-hud-mono text-[10px] font-bold tracking-[0.2em] text-amber-300 uppercase">
+            LR-9 MARKSMAN · 4.0X OPTIC
+          </div>
+        </div>
+      )}
       {/* Realistic Damage & Low-HP Crimson Vignette */}
       {vignetteStrength > 0.02 && (
         <div
@@ -291,39 +377,145 @@ export const GameHud: React.FC<GameHudProps> = ({
         />
       )}
 
-      {/* Center Crosshair (exact viewport center, responds to ADS, sprint, body hit & headshot) */}
+      {/* Free Fire / BGMI Floating 3D-Projected Damage Popups */}
+      {hud.damagePopups.length > 0 && !editingHud && (
+        <div
+          data-testid="hud-damage-popups"
+          aria-hidden="true"
+          className="fixed inset-0 pointer-events-none overflow-hidden"
+        >
+          {hud.damagePopups.map((p) => {
+            const motion = computeDamagePopupMotion(p);
+            const color = p.headshot ? hitFeedback.headshotColor : hitFeedback.bodyHitColor;
+            return (
+              <div
+                key={p.id}
+                className="fixed font-display font-black leading-none tracking-tight whitespace-nowrap"
+                style={{
+                  left: `${p.xPct}%`,
+                  top: `${p.yPct}%`,
+                  color,
+                  opacity: motion.opacity,
+                  fontSize: p.headshot ? '22px' : '15px',
+                  transform: `translate(-50%, calc(-50% + ${motion.offsetYPx}px)) scale(${motion.scale})`,
+                  textShadow: p.headshot
+                    ? '0 0 12px rgba(239, 68, 68, 0.9), 0 2px 4px rgba(0, 0, 0, 0.95)'
+                    : '0 2px 4px rgba(0, 0, 0, 0.95)',
+                }}
+              >
+                {p.amount}
+                {p.headshot ? '!' : ''}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Center Crosshair + BGMI Directional Damage Arc + Kill Confirm Skull Burst */}
       <div
         className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
         aria-hidden="true"
       >
-        <div className="relative w-14 h-14 flex items-center justify-center">
-          <span
-            className="w-1 h-1 rounded-full"
+        {/* BGMI-Style Directional Red Damage Indicator Arc */}
+        {hud.directionalHitTimer > 0 && hud.directionalHitAngleDeg !== null && (
+          <div
+            data-testid="hud-directional-hit"
+            className="absolute left-1/2 top-1/2 w-36 h-36 -ml-[72px] -mt-[72px] pointer-events-none"
             style={{
-              backgroundColor: isHeadshotFlash
-                ? hitFeedback.headshotColor
-                : hud.isAds
-                  ? '#facc15'
-                  : '#ffffff',
-              boxShadow: '0 0 2px #000',
+              transform: `rotate(${hud.directionalHitAngleDeg}deg)`,
+              opacity: Math.min(1, hud.directionalHitTimer * 1.15),
             }}
-          />
-          <span
-            className="absolute w-[2px] h-[7px] bg-white"
-            style={{ transform: `translateY(${-spreadPx - 4}px)`, boxShadow: '0 0 2px #000' }}
-          />
-          <span
-            className="absolute w-[2px] h-[7px] bg-white"
-            style={{ transform: `translateY(${spreadPx + 4}px)`, boxShadow: '0 0 2px #000' }}
-          />
-          <span
-            className="absolute h-[2px] w-[7px] bg-white"
-            style={{ transform: `translateX(${-spreadPx - 4}px)`, boxShadow: '0 0 2px #000' }}
-          />
-          <span
-            className="absolute h-[2px] w-[7px] bg-white"
-            style={{ transform: `translateX(${spreadPx + 4}px)`, boxShadow: '0 0 2px #000' }}
-          />
+          >
+            <svg viewBox="0 0 120 120" className="w-full h-full">
+              <path
+                d="M 36 16 A 50 50 0 0 1 84 16"
+                fill="none"
+                stroke="#ef4444"
+                strokeWidth="7"
+                strokeLinecap="round"
+                style={{ filter: 'drop-shadow(0 0 8px rgba(239, 68, 68, 0.95))' }}
+              />
+            </svg>
+          </div>
+        )}
+
+        <div
+          data-testid="hud-crosshair"
+          data-crosshair-style={hitFeedback.crosshairStyle}
+          className="relative w-14 h-14 flex items-center justify-center"
+        >
+          {!isSniperScoped && (() => {
+            const xColor = isHeadshotFlash
+              ? hitFeedback.headshotColor
+              : hud.isAds
+                ? '#facc15'
+                : hitFeedback.crosshairColor;
+            const style = hitFeedback.crosshairStyle;
+            const showDot = hitFeedback.crosshairDot || style === 'dot';
+            return (
+              <>
+                {showDot && (
+                  <span
+                    className={style === 'dot' ? 'w-1.5 h-1.5 rounded-full' : 'w-1 h-1 rounded-full'}
+                    style={{
+                      backgroundColor: xColor,
+                      boxShadow: '0 0 2px #000',
+                    }}
+                  />
+                )}
+                {style === 'ring' && (
+                  <span
+                    className="absolute rounded-full border-[1.8px]"
+                    style={{
+                      width: `${Math.max(18, spreadPx * 2 + 12)}px`,
+                      height: `${Math.max(18, spreadPx * 2 + 12)}px`,
+                      borderColor: xColor,
+                      boxShadow: '0 0 2px #000',
+                    }}
+                  />
+                )}
+                {(style === 'classic' || style === 'sf_tcross') && (
+                  <>
+                    {/* OpenSF T-Cross intentionally omits the top tick for clear headshot visibility */}
+                    {style === 'classic' && (
+                      <span
+                        className="absolute w-[2px] h-[7px]"
+                        style={{
+                          backgroundColor: xColor,
+                          transform: `translateY(${-spreadPx - 4}px)`,
+                          boxShadow: '0 0 2px #000',
+                        }}
+                      />
+                    )}
+                    <span
+                      className="absolute w-[2px] h-[7px]"
+                      style={{
+                        backgroundColor: xColor,
+                        transform: `translateY(${spreadPx + 4}px)`,
+                        boxShadow: '0 0 2px #000',
+                      }}
+                    />
+                    <span
+                      className="absolute h-[2px] w-[7px]"
+                      style={{
+                        backgroundColor: xColor,
+                        transform: `translateX(${-spreadPx - 4}px)`,
+                        boxShadow: '0 0 2px #000',
+                      }}
+                    />
+                    <span
+                      className="absolute h-[2px] w-[7px]"
+                      style={{
+                        backgroundColor: xColor,
+                        transform: `translateX(${spreadPx + 4}px)`,
+                        boxShadow: '0 0 2px #000',
+                      }}
+                    />
+                  </>
+                )}
+              </>
+            );
+          })()}
 
           {(hud.hitMarkerTimer > 0 || isHeadshotFlash) && (
             <svg
@@ -332,13 +524,16 @@ export const GameHud: React.FC<GameHudProps> = ({
               className="absolute w-8 h-8"
               style={{
                 color: isHeadshotFlash ? hitFeedback.headshotColor : hitFeedback.bodyHitColor,
-                filter: 'drop-shadow(0 0 2px rgba(0,0,0,0.9))',
+                filter: isHeadshotFlash
+                  ? 'drop-shadow(0 0 6px rgba(239, 68, 68, 0.85))'
+                  : 'drop-shadow(0 0 2px rgba(0,0,0,0.9))',
+                transform: isHeadshotFlash ? 'scale(1.18)' : 'scale(1)',
               }}
             >
               <path
                 d="M6 6l6 6M26 6l-6 6M6 26l6-6M26 26l-6-6"
                 stroke="currentColor"
-                strokeWidth={isHeadshotFlash ? '2.8' : '2.3'}
+                strokeWidth={isHeadshotFlash ? '3.1' : '2.3'}
                 strokeLinecap="round"
               />
             </svg>
@@ -347,10 +542,41 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {isHeadshotFlash && (
           <div
-            className="absolute top-12 left-1/2 -translate-x-1/2 font-display text-[11px] font-bold tracking-widest uppercase hud-text-shadow whitespace-nowrap"
+            className="absolute top-12 left-1/2 -translate-x-1/2 font-display text-[11px] font-black tracking-widest uppercase hud-text-shadow whitespace-nowrap"
             style={{ color: hitFeedback.headshotColor }}
           >
             HEADSHOT
+          </div>
+        )}
+
+        {/* Free Fire / BGMI Elimination Skull Confirmation Burst */}
+        {hud.killConfirmTimer > 0 && (
+          <div
+            data-testid="hud-kill-confirm-skull"
+            className="absolute top-[62px] left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-0.5 border bg-stone-950/85 whitespace-nowrap duel-pop-in"
+            style={{
+              borderColor: hud.killConfirmHeadshot
+                ? 'rgba(248, 113, 113, 0.9)'
+                : 'rgba(250, 204, 21, 0.85)',
+              boxShadow: hud.killConfirmHeadshot
+                ? '0 0 14px rgba(239, 68, 68, 0.7)'
+                : '0 0 10px rgba(250, 204, 21, 0.45)',
+              opacity: Math.min(1, hud.killConfirmTimer * 2.2),
+            }}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="w-3.5 h-3.5"
+              fill={hud.killConfirmHeadshot ? '#f87171' : '#fde047'}
+            >
+              <path d="M12 2C7.58 2 4 5.36 4 9.5c0 2.38 1.19 4.49 3 5.83V18a1 1 0 0 0 1 1h1v2h2v-2h2v2h2v-2h1a1 1 0 0 0 1-1v-2.67c1.81-1.34 3-3.45 3-5.83C20 5.36 16.42 2 12 2zm-3 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm6 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z" />
+            </svg>
+            <span
+              className="font-display text-[10px] font-black uppercase tracking-wider"
+              style={{ color: hud.killConfirmHeadshot ? '#fca5a5' : '#fef08a' }}
+            >
+              {hud.killConfirmHeadshot ? 'HEADSHOT KILL' : 'ELIMINATED'}
+            </span>
           </div>
         )}
       </div>
@@ -467,10 +693,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <div className="flex items-center gap-1.5 font-hud-mono text-[10px] font-bold uppercase hud-text-shadow">
                   <span
                     data-testid="hud-mp-online"
-                    className="px-1.5 py-0.5 border border-emerald-400/45 text-emerald-300"
+                    className={
+                      hud.multiplayer.isOfflineBotMatch
+                        ? 'px-1.5 py-0.5 border border-cyan-400/55 text-cyan-200'
+                        : 'px-1.5 py-0.5 border border-emerald-400/45 text-emerald-300'
+                    }
                     style={{ backgroundColor: 'rgba(10, 18, 22, 0.72)' }}
                   >
-                    {hud.multiplayer.roomCode} · {hud.multiplayer.onlineCount} ONLINE
+                    {hud.multiplayer.isOfflineBotMatch
+                      ? `${hud.multiplayer.roomCode} · OFFLINE`
+                      : `${hud.multiplayer.roomCode} · ${hud.multiplayer.onlineCount} ONLINE`}
                   </span>
                   <span
                     className="px-1.5 py-0.5 border text-white"
@@ -508,7 +740,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                           ? 'FRAG'
                           : entry.weapon === 'kriss'
                             ? 'KRISS'
-                            : entry.weapon.replace('_', ' ').toUpperCase();
+                            : entry.weapon === 'lr9_marksman'
+                              ? 'LR-9 DMR'
+                              : entry.weapon.replace('_', ' ').toUpperCase();
 
                       return (
                         <div
@@ -809,6 +1043,71 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               )}
 
+              {/* OpenSF Desert Camp C4 Bomb Demolition Objective Banner */}
+              {hud.bomb.active && (() => {
+                const isDefusing = hud.bomb.phase === 'planted' && hud.bomb.defuseProgress > 0.01;
+                const isArmed = hud.bomb.phase === 'planted';
+                return (
+                <div
+                  data-testid="hud-bomb-banner"
+                  data-bomb-phase={hud.bomb.phase}
+                  className="flex flex-col items-center gap-1 px-3 py-1 border shadow-lg min-w-[230px]"
+                  style={{
+                    backgroundColor: isArmed
+                      ? 'rgba(69, 10, 10, 0.9)'
+                      : hud.bomb.phase === 'detonated'
+                        ? 'rgba(120, 53, 15, 0.92)'
+                        : 'rgba(14, 18, 26, 0.88)',
+                    borderColor: isArmed
+                      ? '#ef4444'
+                      : hud.bomb.phase === 'detonated'
+                        ? '#f59e0b'
+                        : 'rgba(234, 179, 8, 0.72)',
+                  }}
+                >
+                  <div className="flex items-center gap-2 font-hud-mono text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        isArmed ? 'bg-red-500 animate-ping' : 'bg-amber-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className={isArmed ? 'text-red-200' : 'text-amber-300'}>
+                      {hud.bomb.phase === 'carry' && 'C4 READY · PLANT AT SITE A OR B'}
+                      {hud.bomb.phase === 'planting' &&
+                        `PLANTING C4 AT SITE ${hud.bomb.nearbySite ?? 'A'} · ${Math.round(hud.bomb.plantProgress * 100)}%`}
+                      {isArmed && !isDefusing &&
+                        `C4 ARMED · SITE ${hud.bomb.plantedSite} · ${hud.bomb.fuseLeft.toFixed(1)}s`}
+                      {isDefusing &&
+                        `ALERT! ENEMY DEFUSING SITE ${hud.bomb.plantedSite} (${hud.bomb.fuseLeft.toFixed(1)}s)`}
+                      {hud.bomb.phase === 'detonated' &&
+                        `SITE ${hud.bomb.plantedSite} DESTROYED · +5 RED`}
+                      {hud.bomb.phase === 'defused' && 'C4 DEFUSED BY BLUE · +3 BLU'}
+                    </span>
+                  </div>
+                  {isArmed && (
+                    <div className="w-full h-1 bg-black/75 overflow-hidden">
+                      <div
+                        className="h-full transition-all duration-100"
+                        style={{
+                          width: `${Math.max(2, Math.min(100, (hud.bomb.fuseLeft / 25) * 100))}%`,
+                          backgroundColor: hud.bomb.fuseLeft <= 6 ? '#ef4444' : '#f59e0b',
+                        }}
+                      />
+                    </div>
+                  )}
+                  {isDefusing && (
+                    <div className="w-full h-1 bg-black/75 overflow-hidden">
+                      <div
+                        className="h-full bg-sky-400"
+                        style={{ width: `${Math.round(hud.bomb.defuseProgress * 100)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+                );
+              })()}
+
               {/* 1v1 Red Cage Live Round Score Header */}
               {hud.mode === 'multiplayer' && hud.multiplayer.duel.active && (
                 <div
@@ -840,9 +1139,26 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <div
                   key={hud.killStreakBanner}
                   data-testid="hud-killstreak-banner"
-                  className="px-4 py-1 border border-amber-400/80 bg-stone-950/90 text-center shadow-xl duel-pop-in"
+                  className="px-4 py-1.5 border text-center shadow-2xl duel-pop-in"
+                  style={{
+                    backgroundColor: hud.killStreakBanner.includes('FIRST BLOOD')
+                      ? 'rgba(69, 10, 10, 0.92)'
+                      : 'rgba(12, 10, 9, 0.9)',
+                    borderColor: hud.killStreakBanner.includes('FIRST BLOOD')
+                      ? 'rgba(248, 113, 113, 0.95)'
+                      : 'rgba(251, 191, 36, 0.85)',
+                    boxShadow: hud.killStreakBanner.includes('FIRST BLOOD')
+                      ? '0 0 24px rgba(239, 68, 68, 0.55)'
+                      : '0 0 18px rgba(245, 158, 11, 0.35)',
+                  }}
                 >
-                  <div className="font-display text-sm sm:text-base font-black uppercase tracking-[0.2em] text-amber-300">
+                  <div
+                    className={`font-display text-sm sm:text-base font-black uppercase tracking-[0.2em] ${
+                      hud.killStreakBanner.includes('FIRST BLOOD')
+                        ? 'text-red-300'
+                        : 'text-amber-300'
+                    }`}
+                  >
                     {hud.killStreakBanner}
                   </div>
                 </div>
@@ -899,9 +1215,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* LIVE MULTIPLAYER TYPED CHAT + QUICK EMOTES DOCK (Hey 👋🏻, Clap 👏, Salute 🫡, GG 🔥) */}
+          {/* LIVE MULTIPLAYER CHAT FEED + POPOVER MENUS (Rendered during active gameplay) */}
           {!editingHud && (
-            <div className="fixed left-2.5 bottom-24 sm:left-4 sm:bottom-24 z-30 flex flex-col items-start gap-1.5 pointer-events-none max-w-[268px]">
+            <div className="fixed left-2.5 bottom-36 sm:left-4 sm:bottom-36 z-30 flex flex-col items-start gap-1.5 pointer-events-none max-w-[268px]">
               {hud.mode === 'multiplayer' && hud.multiplayer.chatMessages.length > 0 && (
                 <div
                   data-testid="hud-mp-chat-feed"
@@ -976,7 +1292,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               )}
 
-              {hud.mode === 'multiplayer' && chatOpen && (
+              {hud.mode === 'multiplayer' && !hud.multiplayer.isOfflineBotMatch && chatOpen && (
                 <div
                   data-testid="hud-quick-chat-menu"
                   onPointerDown={(e) => e.stopPropagation()}
@@ -1042,74 +1358,126 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </form>
                 </div>
               )}
-
-              <div className="flex items-center gap-1.5 pointer-events-auto">
-                {hud.mode === 'multiplayer' && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="btn-toggle-quick-chat"
-                    onPointerDown={(e) =>
-                      fireHudTap(
-                        'toggle_chat',
-                        () => {
-                          setEmoteOpen(false);
-                          setChatOpen((v) => !v);
-                        },
-                        e,
-                        true,
-                      )
-                    }
-                    onClick={(e) =>
-                      fireHudTap(
-                        'toggle_chat',
-                        () => {
-                          setEmoteOpen(false);
-                          setChatOpen((v) => !v);
-                        },
-                        e,
-                        false,
-                      )
-                    }
-                    className="px-2.5 py-1 rounded-full border border-white/30 bg-stone-950/78 hover:border-amber-400 font-hud-mono text-[10px] font-bold uppercase tracking-wider text-stone-100"
-                  >
-                    {chatOpen ? 'Close Chat' : 'Chat'}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="btn-toggle-emotes"
-                  onPointerDown={(e) =>
-                    fireHudTap(
-                      'toggle_emotes',
-                      () => {
-                        setChatOpen(false);
-                        setEmoteOpen((v) => !v);
-                      },
-                      e,
-                      true,
-                    )
-                  }
-                  onClick={(e) =>
-                    fireHudTap(
-                      'toggle_emotes',
-                      () => {
-                        setChatOpen(false);
-                        setEmoteOpen((v) => !v);
-                      },
-                      e,
-                      false,
-                    )
-                  }
-                  className="px-2.5 py-1 rounded-full border border-amber-400/45 bg-stone-950/78 hover:border-amber-300 font-hud-mono text-[10px] font-bold uppercase tracking-wider text-amber-200"
-                >
-                  {emoteOpen ? 'Close' : 'Emotes 👋🏻'}
-                </button>
-              </div>
             </div>
           )}
+
+          {/* INDEPENDENTLY MOVEABLE & EDITABLE CHAT BUTTON (Drag, Resize & Opacity in Custom HUD Editor) */}
+          {((hud.mode === 'multiplayer' && !hud.multiplayer.isOfflineBotMatch) || editingHud) && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-toggle-quick-chat"
+              data-hud-selected={editingHud && selectedControl === 'chat' ? 'true' : 'false'}
+              onPointerDown={(e) => {
+                if (editingHud) {
+                  startControlDrag('chat', e, 1);
+                  return;
+                }
+                fireHudTap(
+                  'toggle_chat',
+                  () => {
+                    setEmoteOpen(false);
+                    setChatOpen((v) => !v);
+                  },
+                  e,
+                  true,
+                );
+              }}
+              onPointerMove={moveControlDrag}
+              onPointerUp={endControlDrag}
+              onPointerCancel={endControlDrag}
+              onClick={(e) => {
+                if (editingHud) return;
+                fireHudTap(
+                  'toggle_chat',
+                  () => {
+                    setEmoteOpen(false);
+                    setChatOpen((v) => !v);
+                  },
+                  e,
+                  false,
+                );
+              }}
+              className={`fixed left-2.5 bottom-24 sm:left-4 sm:bottom-24 z-30 pointer-events-auto touch-none px-2.5 py-1 rounded-full bg-stone-950/82 hover:border-amber-400 font-hud-mono text-[10px] font-bold uppercase tracking-wider text-stone-100 whitespace-nowrap ${
+                editingHud ? 'cursor-grab active:cursor-grabbing' : ''
+              }`}
+              style={{
+                transform: `translate3d(${chatCfg.x}px, ${chatCfg.y}px, 0) scale(${chatCfg.scale})`,
+                transformOrigin: 'center center',
+                opacity: chatCfg.opacity,
+                border: editingHud
+                  ? selectedControl === 'chat'
+                    ? '2px solid #22d3ee'
+                    : '2px dashed #f59e0b'
+                  : '1px solid rgba(255, 255, 255, 0.32)',
+                boxShadow:
+                  editingHud && selectedControl === 'chat'
+                    ? '0 0 14px rgba(34, 211, 238, 0.75)'
+                    : undefined,
+              }}
+            >
+              {editingHud ? 'Chat ✥' : chatOpen ? 'Close Chat' : 'Chat'}
+            </button>
+          )}
+
+          {/* INDEPENDENTLY MOVEABLE & EDITABLE EMOTES BUTTON (Drag, Resize & Opacity in Custom HUD Editor) */}
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="btn-toggle-emotes"
+            data-hud-selected={editingHud && selectedControl === 'emote' ? 'true' : 'false'}
+            onPointerDown={(e) => {
+              if (editingHud) {
+                startControlDrag('emote', e, 1);
+                return;
+              }
+              fireHudTap(
+                'toggle_emotes',
+                () => {
+                  setChatOpen(false);
+                  setEmoteOpen((v) => !v);
+                },
+                e,
+                true,
+              );
+            }}
+            onPointerMove={moveControlDrag}
+            onPointerUp={endControlDrag}
+            onPointerCancel={endControlDrag}
+            onClick={(e) => {
+              if (editingHud) return;
+              fireHudTap(
+                'toggle_emotes',
+                () => {
+                  setChatOpen(false);
+                  setEmoteOpen((v) => !v);
+                },
+                e,
+                false,
+              );
+            }}
+            className={`fixed bottom-24 z-30 pointer-events-auto touch-none px-2.5 py-1 rounded-full bg-stone-950/82 hover:border-amber-300 font-hud-mono text-[10px] font-bold uppercase tracking-wider text-amber-200 whitespace-nowrap ${
+              (hud.mode === 'multiplayer' && !hud.multiplayer.isOfflineBotMatch) || editingHud
+                ? 'left-[78px] sm:left-[88px]'
+                : 'left-2.5 sm:left-4'
+            } ${editingHud ? 'cursor-grab active:cursor-grabbing' : ''}`}
+            style={{
+              transform: `translate3d(${emoteCfg.x}px, ${emoteCfg.y}px, 0) scale(${emoteCfg.scale})`,
+              transformOrigin: 'center center',
+              opacity: emoteCfg.opacity,
+              border: editingHud
+                ? selectedControl === 'emote'
+                  ? '2px solid #22d3ee'
+                  : '2px dashed #f59e0b'
+                : '1px solid rgba(251, 191, 36, 0.48)',
+              boxShadow:
+                editingHud && selectedControl === 'emote'
+                  ? '0 0 14px rgba(34, 211, 238, 0.75)'
+                  : undefined,
+            }}
+          >
+            {editingHud ? 'Emotes 👋🏻 ✥' : emoteOpen ? 'Close' : 'Emotes 👋🏻'}
+          </button>
 
           {/* BGMI-Style Live 5.0-Second Grenade Countdown Ring (Cooking in Hand or Armed in Flight) */}
           {(hud.grenadeFuseLeft > 0 || hud.activeHandMode === 'grenade') && !editingHud && (
@@ -1209,6 +1577,37 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <button
                   type="button"
                   tabIndex={-1}
+                  aria-label={hud.cameraView === 'tpp' ? 'Switch to First-Person View' : 'Switch to Third-Person View'}
+                  aria-pressed={hud.cameraView === 'tpp'}
+                  title="Camera View [Z]"
+                  data-testid="btn-hud-camera-toggle"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                    onToggleCameraView();
+                  }}
+                  className="w-8 h-8 lg:w-auto lg:h-9 lg:px-2.5 rounded-full border text-[9px] lg:text-[10px] font-hud-mono font-bold uppercase tracking-wider flex items-center justify-center transition-colors touch-none whitespace-nowrap"
+                  style={{
+                    backgroundColor:
+                      hud.cameraView === 'tpp'
+                        ? '#38bdf8'
+                        : 'rgba(14, 18, 24, 0.56)',
+                    borderColor:
+                      hud.cameraView === 'tpp'
+                        ? '#bae6fd'
+                        : 'rgba(255, 255, 255, 0.36)',
+                    color: hud.cameraView === 'tpp' ? '#0c0f14' : '#ffffff',
+                  }}
+                >
+                  {hud.cameraView === 'tpp' ? 'TPP' : 'FPP'}
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={-1}
                   aria-label={touchEnabled ? 'Switch to PC controls' : 'Switch to Mobile controls'}
                   aria-pressed={touchEnabled}
                   data-testid="btn-toggle-touch"
@@ -1287,26 +1686,58 @@ export const GameHud: React.FC<GameHudProps> = ({
                   redScore={hud.multiplayer.redScore}
                   blueScore={hud.multiplayer.blueScore}
                   selfTeam={hud.multiplayer.team}
+                  uavActiveTimer={hud.uavActiveTimer}
                 />
               </div>
             )}
           </div>
 
-          {/* Multiplayer Respawn Countdown Overlay */}
-          {hud.mode === 'multiplayer' && hud.multiplayer.respawning && (
-            <div
-              data-testid="hud-mp-respawning"
-              className="fixed left-1/2 top-[38%] -translate-x-1/2 -translate-y-1/2 px-5 py-2.5 border border-red-400/75 text-center shadow-xl pointer-events-none"
-              style={{ backgroundColor: 'rgba(18, 10, 14, 0.88)' }}
-            >
-              <div className="font-display text-sm sm:text-base font-bold uppercase tracking-[0.2em] text-red-400">
-                Eliminated
+          {/* FULL-SCREEN RED ELIMINATION + "RESPAWNING..." OVERLAY */}
+          {hud.mode === 'multiplayer' &&
+            hud.multiplayer.respawning &&
+            !hud.multiplayer.tdmVictory.active &&
+            hud.multiplayer.duel.phase !== 'match_end' && (
+              <div
+                data-testid="hud-mp-respawning"
+                className="fixed inset-0 z-40 pointer-events-none flex flex-col items-center justify-center px-6 text-center"
+                style={{
+                  background:
+                    'radial-gradient(circle at center, rgba(185, 28, 28, 0.56) 0%, rgba(127, 29, 29, 0.80) 56%, rgba(69, 10, 10, 0.94) 100%)',
+                  boxShadow: 'inset 0 0 110px rgba(239, 68, 68, 0.92)',
+                }}
+              >
+                <div className="flex flex-col items-center gap-2.5 max-w-md duel-pop-in">
+                  <div className="px-3.5 py-1 border border-red-300/65 bg-red-950/75 font-hud-mono text-[11px] sm:text-xs font-extrabold uppercase tracking-[0.26em] text-red-200 shadow-lg">
+                    {hud.multiplayer.killedByName
+                      ? `ELIMINATED BY ${hud.multiplayer.killedByName}`
+                      : 'ELIMINATED'}
+                  </div>
+
+                  <div
+                    data-testid="hud-respawning-title"
+                    className="font-display text-4xl sm:text-6xl font-black uppercase tracking-[0.2em] text-white"
+                    style={{
+                      textShadow:
+                        '0 0 28px rgba(239, 68, 68, 0.95), 0 4px 18px rgba(0, 0, 0, 0.9)',
+                    }}
+                  >
+                    RESPAWNING...
+                  </div>
+
+                  <div className="font-hud-mono text-xs sm:text-sm font-bold uppercase tracking-[0.18em] text-red-100/95 hud-text-shadow">
+                    {hud.multiplayer.respawnSecondsLeft > 0
+                      ? hud.multiplayer.roomType === 'duel_1v1'
+                        ? `NEXT ROUND IN ${hud.multiplayer.respawnSecondsLeft}s`
+                        : `DEPLOYING AT BASE IN ${hud.multiplayer.respawnSecondsLeft}s`
+                      : 'DEPLOYING AT TEAM BASE...'}
+                  </div>
+
+                  <div className="w-56 sm:w-64 h-1.5 bg-red-950/85 border border-red-300/45 overflow-hidden mt-1">
+                    <div className="h-full w-full bg-gradient-to-r from-red-500 via-red-200 to-red-500 animate-pulse" />
+                  </div>
+                </div>
               </div>
-              <div className="font-hud-mono text-[11px] uppercase tracking-wider text-stone-200 mt-0.5">
-                Respawning at Team Base...
-              </div>
-            </div>
-          )}
+            )}
 
           {/* BOTTOM-CENTER: Iconic BGMI Horizontal Weapon Cards + Wide Slim Health Bar */}
           <div
@@ -1334,6 +1765,42 @@ export const GameHud: React.FC<GameHudProps> = ({
                 : undefined,
             }}
           >
+            {/* OpenSF C4 Hold-to-Plant Prompt when standing inside Bomb Site A or B */}
+            {hud.bomb.active &&
+              hud.bomb.nearbySite &&
+              (hud.bomb.phase === 'carry' || hud.bomb.phase === 'planting') &&
+              !editingHud && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  data-testid="btn-plant-c4"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onSetInteractHeld(true);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    onSetInteractHeld(false);
+                  }}
+                  onPointerLeave={() => onSetInteractHeld(false)}
+                  onPointerCancel={() => onSetInteractHeld(false)}
+                  className="pointer-events-auto flex flex-col items-center gap-1 px-4 py-1.5 border border-amber-400 bg-amber-950/90 hover:bg-amber-900/95 shadow-xl touch-none"
+                >
+                  <span className="font-display text-xs font-extrabold uppercase tracking-wider text-amber-200">
+                    {hud.bomb.phase === 'planting'
+                      ? `ARMING C4 · SITE ${hud.bomb.nearbySite} (${Math.round(hud.bomb.plantProgress * 100)}%)`
+                      : `HOLD TO PLANT C4 · SITE ${hud.bomb.nearbySite} [E]`}
+                  </span>
+                  <div className="w-48 h-1.5 bg-black/80 border border-amber-400/50 overflow-hidden">
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-75"
+                      style={{ width: `${Math.round(hud.bomb.plantProgress * 100)}%` }}
+                    />
+                  </div>
+                </button>
+              )}
+
             {/* BGMI Medkit Healing Progress Channel Bar (only visible while applying medkit) */}
             {hud.isHealingMedkit && (
               <div
@@ -1397,8 +1864,145 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             )}
 
-            {/* BGMI Row: Medkit Button (Left) + 3 Weapon Silhouette Cards (Center) + Frag Grenade Button (Right) */}
+            {/* Overdrive Surge or Tactical Slide active combat banner */}
+            {(hud.overdriveActiveTimer > 0 || hud.isSliding) && (
+              <div
+                data-testid={hud.overdriveActiveTimer > 0 ? 'hud-overdrive-active' : 'hud-slide-active'}
+                className="pointer-events-none px-2.5 py-0.5 border font-hud-mono text-[10px] font-extrabold uppercase tracking-wider"
+                style={{
+                  backgroundColor:
+                    hud.overdriveActiveTimer > 0
+                      ? 'rgba(180, 83, 9, 0.85)'
+                      : 'rgba(14, 116, 144, 0.82)',
+                  borderColor: hud.overdriveActiveTimer > 0 ? '#facc15' : '#38bdf8',
+                  color: hud.overdriveActiveTimer > 0 ? '#fef08a' : '#e0f2fe',
+                }}
+              >
+                {hud.overdriveActiveTimer > 0
+                  ? `OVERDRIVE SURGE · +35% RELOAD (${Math.ceil(hud.overdriveActiveTimer)}s)`
+                  : 'TACTICAL SLIDE'}
+              </div>
+            )}
+
+            {/* BGMI / Free Fire Row: Scorestreak [X] + Medkit [Q] + Weapons + Grenade [G] + Gloo Wall [F] */}
             <div className="flex items-center gap-2">
+              {/* Killstreak Scorestreak Button (UAV at 3 kills / Overdrive Surge at 5 kills) */}
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={
+                  hud.scorestreakReady === 'overdrive'
+                    ? 'Activate Overdrive Surge scorestreak'
+                    : hud.scorestreakReady === 'uav'
+                      ? 'Activate UAV Radar Sweep scorestreak'
+                      : `Scorestreak progress ${hud.scorestreakPoints} of 5 kills`
+                }
+                data-testid="btn-scorestreak"
+                data-hud-selected={editingHud && selectedControl === 'scorestreak' ? 'true' : 'false'}
+                onPointerDown={(e) => {
+                  if (editingHud) {
+                    startControlDrag('scorestreak', e, hudLayout.controlScale * weaponsCfg.scale);
+                    return;
+                  }
+                  fireHudTap('activate_scorestreak', onActivateScorestreak, e, true);
+                }}
+                onPointerMove={moveControlDrag}
+                onPointerUp={endControlDrag}
+                onPointerCancel={endControlDrag}
+                onClick={(e) => {
+                  if (editingHud) return;
+                  fireHudTap('activate_scorestreak', onActivateScorestreak, e, false);
+                }}
+                className={`relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0 ${
+                  editingHud ? 'cursor-grab active:cursor-grabbing' : ''
+                }`}
+                style={{
+                  transform: `translate3d(${streakCfg.x}px, ${streakCfg.y}px, 0) scale(${streakCfg.scale})`,
+                  backgroundColor:
+                    hud.scorestreakReady === 'overdrive' || hud.overdriveActiveTimer > 0
+                      ? 'rgba(217, 119, 6, 0.42)'
+                      : hud.scorestreakReady === 'uav' || hud.uavActiveTimer > 0
+                        ? 'rgba(8, 145, 178, 0.42)'
+                        : 'rgba(14, 18, 24, 0.68)',
+                  borderColor:
+                    editingHud && selectedControl === 'scorestreak'
+                      ? '#22d3ee'
+                      : hud.scorestreakReady === 'overdrive' || hud.overdriveActiveTimer > 0
+                        ? '#facc15'
+                        : hud.scorestreakReady === 'uav' || hud.uavActiveTimer > 0
+                          ? '#22d3ee'
+                          : 'rgba(255, 255, 255, 0.28)',
+                  boxShadow:
+                    editingHud && selectedControl === 'scorestreak'
+                      ? '0 0 14px rgba(34, 211, 238, 0.75)'
+                      : hud.scorestreakReady !== 'none'
+                        ? hud.scorestreakReady === 'overdrive'
+                          ? '0 0 12px rgba(250, 204, 21, 0.55)'
+                          : '0 0 12px rgba(34, 211, 238, 0.55)'
+                        : undefined,
+                  opacity:
+                    (hud.scorestreakReady === 'none' &&
+                    hud.uavActiveTimer <= 0 &&
+                    hud.overdriveActiveTimer <= 0 &&
+                    !editingHud
+                      ? 0.66
+                      : 1) * streakCfg.opacity,
+                }}
+              >
+                <svg viewBox="0 0 24 24" className="w-5 h-5 lg:w-6 lg:h-6" fill="none" aria-hidden="true">
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="8.5"
+                    stroke={
+                      hud.scorestreakReady === 'overdrive' || hud.overdriveActiveTimer > 0
+                        ? '#fde047'
+                        : '#67e8f9'
+                    }
+                    strokeWidth="1.5"
+                    strokeDasharray="3 2"
+                  />
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="4.2"
+                    stroke="#ffffff"
+                    strokeWidth="1.3"
+                    opacity="0.85"
+                  />
+                  <path
+                    d="M12 12L17.5 6.5"
+                    stroke={
+                      hud.scorestreakReady === 'overdrive' || hud.overdriveActiveTimer > 0
+                        ? '#facc15'
+                        : '#22d3ee'
+                    }
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="12" cy="12" r="1.5" fill="#ffffff" />
+                </svg>
+                <span
+                  data-testid="hud-scorestreak-status"
+                  className="absolute -bottom-0.5 -right-0.5 min-w-[18px] h-[16px] px-1 rounded-full bg-stone-950 border border-cyan-400/75 font-hud-mono text-[8px] lg:text-[9px] font-extrabold text-cyan-200 flex items-center justify-center leading-none"
+                >
+                  {hud.overdriveActiveTimer > 0
+                    ? `${Math.ceil(hud.overdriveActiveTimer)}s`
+                    : hud.uavActiveTimer > 0
+                      ? `${Math.ceil(hud.uavActiveTimer)}s`
+                      : hud.scorestreakReady === 'overdrive'
+                        ? 'MAX'
+                        : hud.scorestreakReady === 'uav'
+                          ? 'UAV'
+                          : `${hud.scorestreakPoints}/3`}
+                </span>
+                {!touchEnabled && (
+                  <span className="absolute -top-1 -left-0.5 px-1 bg-stone-950/90 border border-white/20 font-hud-mono text-[8px] font-bold text-stone-300 leading-tight">
+                    X
+                  </span>
+                )}
+              </button>
+
               {/* BGMI Circular Medkit Slot (Left of weapon deck — independently editable!) */}
               <button
                 type="button"
@@ -1475,9 +2079,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                 )}
               </button>
 
-              {/* 3 Firearm Silhouette Cards + Slot 4 Combat Knife Card */}
+              {/* 5-Slot Weapon Deck: 1 MK 23 · 2 Glock 17 · 3 Kriss · 4 Knife · 5 LR-9 Marksman */}
               <div className="flex items-center gap-1 lg:gap-1.5">
-                {WEAPON_CONFIGS.map((w) => {
+                {WEAPON_CONFIGS.filter((w) => w.slot < 4).map((w) => {
                   const active = hud.activeHandMode === 'weapon' && hud.weaponId === w.id;
                   const wAmmo = hud.weaponAmmoMap[w.id];
                   const isDry = wAmmo.bullets === 0 && wAmmo.ammo === 0;
@@ -1497,7 +2101,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         if (editingHud) return;
                         fireHudTap(`weapon_${w.id}`, () => onSelectWeapon(w.id), e, false);
                       }}
-                      className="relative w-[92px] lg:w-[122px] h-[46px] lg:h-[56px] px-1.5 lg:px-2 py-1 flex flex-col justify-between transition-colors touch-none overflow-hidden"
+                      className="relative w-[78px] lg:w-[104px] h-[46px] lg:h-[56px] px-1.5 py-1 flex flex-col justify-between transition-colors touch-none overflow-hidden"
                       style={{
                         background: active
                           ? 'linear-gradient(180deg, rgba(250, 204, 21, 0.22) 0%, rgba(14, 18, 24, 0.82) 100%)'
@@ -1608,6 +2212,76 @@ export const GameHud: React.FC<GameHudProps> = ({
                     <span>MELEE</span>
                   </div>
                 </button>
+
+                {/* Slot 5+: OpenStrike LR-9 Marksman 4x Sniper Rifle */}
+                {WEAPON_CONFIGS.filter((w) => w.slot > 4).map((w) => {
+                  const active = hud.activeHandMode === 'weapon' && hud.weaponId === w.id;
+                  const wAmmo = hud.weaponAmmoMap[w.id];
+                  const isDry = wAmmo.bullets === 0 && wAmmo.ammo === 0;
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      tabIndex={-1}
+                      data-testid={`weapon-slot-${w.id}`}
+                      onPointerDown={(e) => {
+                        if (editingHud) return;
+                        fireHudTap(`weapon_${w.id}`, () => onSelectWeapon(w.id), e, true);
+                      }}
+                      onClick={(e) => {
+                        if (editingHud) return;
+                        fireHudTap(`weapon_${w.id}`, () => onSelectWeapon(w.id), e, false);
+                      }}
+                      className="relative w-[84px] lg:w-[110px] h-[46px] lg:h-[56px] px-1.5 py-1 flex flex-col justify-between transition-colors touch-none overflow-hidden"
+                      style={{
+                        background: active
+                          ? 'linear-gradient(180deg, rgba(250, 204, 21, 0.22) 0%, rgba(14, 18, 24, 0.82) 100%)'
+                          : 'rgba(14, 18, 24, 0.56)',
+                        border: active
+                          ? '1.5px solid #facc15'
+                          : '1px solid rgba(255, 255, 255, 0.2)',
+                        color: active ? '#ffffff' : isDry ? '#f87171' : '#e2e8f0',
+                      }}
+                    >
+                      <div className="w-full flex items-center justify-between text-[9px] lg:text-[10px] leading-none">
+                        <span
+                          className="font-hud-mono font-bold"
+                          style={{ color: active ? '#fde047' : 'rgba(255,255,255,0.55)' }}
+                        >
+                          {w.slot}
+                        </span>
+                        <span className="font-display font-bold uppercase tracking-wider truncate max-w-[68px] lg:max-w-[92px] opacity-85">
+                          LR-9 4X
+                        </span>
+                      </div>
+
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none pt-1">
+                        <WeaponSilhouette weaponId={w.id} active={active} />
+                      </div>
+
+                      <div className="relative z-10 w-full flex items-baseline justify-between leading-none hud-text-shadow">
+                        <div className="flex items-baseline gap-0.5 font-hud-mono">
+                          <span
+                            data-testid={active ? 'hud-bullets' : undefined}
+                            className="text-xs lg:text-sm font-extrabold"
+                            style={{ color: active ? ammoColor : isDry ? '#f87171' : '#ffffff' }}
+                          >
+                            {wAmmo.bullets}
+                          </span>
+                          <span
+                            data-testid={active ? 'hud-ammo-reserve' : undefined}
+                            className="text-[9px] lg:text-[11px] font-semibold"
+                            style={{ color: wAmmo.ammo === 0 ? '#f87171' : 'rgba(226,232,240,0.82)' }}
+                          >
+                            /{wAmmo.ammo}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
 
               {/* BGMI Circular V40 Mini Frag Grenade Slot (Right of weapon deck — independently editable!) */}
@@ -1687,6 +2361,72 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </span>
                 )}
               </button>
+
+              {/* Free Fire Deployable Gloo Wall Shield Button (Right of Grenade — independently editable!) */}
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={`Deploy Gloo Wall Shield (${hud.glooWallCharges} remaining)`}
+                data-testid="btn-gloo-wall"
+                data-hud-selected={editingHud && selectedControl === 'gloo_wall' ? 'true' : 'false'}
+                onPointerDown={(e) => {
+                  if (editingHud) {
+                    startControlDrag('gloo_wall', e, hudLayout.controlScale * weaponsCfg.scale);
+                    return;
+                  }
+                  fireHudTap('deploy_gloo_wall', onDeployGlooWall, e, true);
+                }}
+                onPointerMove={moveControlDrag}
+                onPointerUp={endControlDrag}
+                onPointerCancel={endControlDrag}
+                onClick={(e) => {
+                  if (editingHud) return;
+                  fireHudTap('deploy_gloo_wall', onDeployGlooWall, e, false);
+                }}
+                className={`relative w-[42px] h-[42px] lg:w-[52px] lg:h-[52px] rounded-full border flex flex-col items-center justify-center transition-colors touch-none shrink-0 ${
+                  editingHud ? 'cursor-grab active:cursor-grabbing' : ''
+                }`}
+                style={{
+                  transform: `translate3d(${glooCfg.x}px, ${glooCfg.y}px, 0) scale(${glooCfg.scale})`,
+                  backgroundColor:
+                    hud.glooWallCooldownLeft > 0
+                      ? 'rgba(14, 116, 144, 0.34)'
+                      : 'rgba(14, 18, 24, 0.68)',
+                  borderColor:
+                    editingHud && selectedControl === 'gloo_wall'
+                      ? '#22d3ee'
+                      : hud.glooWallCharges > 0
+                        ? 'rgba(56, 189, 248, 0.85)'
+                        : 'rgba(255, 255, 255, 0.25)',
+                  boxShadow:
+                    editingHud && selectedControl === 'gloo_wall'
+                      ? '0 0 14px rgba(34, 211, 238, 0.75)'
+                      : undefined,
+                  opacity: (hud.glooWallCharges === 0 && !editingHud ? 0.48 : 1) * glooCfg.opacity,
+                }}
+              >
+                <svg viewBox="0 0 24 24" className="w-5 h-5 lg:w-6 lg:h-6" fill="none" aria-hidden="true">
+                  <path
+                    d="M5 7.5L12 4.5L19 7.5V15.5L12 19.5L5 15.5V7.5Z"
+                    fill="rgba(56, 189, 248, 0.3)"
+                    stroke="#7dd3fc"
+                    strokeWidth="1.7"
+                    strokeLinejoin="round"
+                  />
+                  <path d="M12 4.5V19.5M5 11.5H19" stroke="#e0f2fe" strokeWidth="1.2" opacity="0.85" />
+                </svg>
+                <span
+                  data-testid="hud-gloo-count"
+                  className="absolute -bottom-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-stone-950 border border-sky-400/80 font-hud-mono text-[9px] lg:text-[10px] font-extrabold text-sky-300 flex items-center justify-center leading-none"
+                >
+                  {hud.glooWallCooldownLeft > 0 ? `${hud.glooWallCooldownLeft.toFixed(0)}s` : hud.glooWallCharges}
+                </span>
+                {!touchEnabled && (
+                  <span className="absolute -top-1 -left-0.5 px-1 bg-stone-950/90 border border-white/20 font-hud-mono text-[8px] font-bold text-stone-300 leading-tight">
+                    F
+                  </span>
+                )}
+              </button>
             </div>
 
             {/* BGMI-style Wide Slim Health Bar directly underneath Weapon Cards */}
@@ -1729,7 +2469,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                 data-testid="pc-control-hint"
                 className="font-hud-mono text-[10px] text-stone-200/90 hud-text-shadow whitespace-nowrap pointer-events-none"
               >
-                Click Arena to Lock Mouse · WASD Move · LMB Fire · RMB Scope · R Reload · G Grenade (5s) · 4/V Knife · Q Medkit
+                WASD Move · 1-5 Weapons · Z TPP/FPP · C Slide · F Gloo Wall · X UAV/Surge · G Frag · Q Medkit
+                {hud.bomb.active ? ' · Hold E Plant C4' : ''}
               </div>
             )}
           </div>

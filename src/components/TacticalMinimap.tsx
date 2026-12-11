@@ -11,6 +11,7 @@ interface TacticalMinimapProps {
   redScore?: number;
   blueScore?: number;
   selfTeam?: 'red' | 'blue';
+  uavActiveTimer?: number;
 }
 
 const SIZE = 120;
@@ -26,7 +27,9 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
   redScore = 0,
   blueScore = 0,
   selfTeam = 'red',
+  uavActiveTimer = 0,
 }) => {
+  const uavActive = uavActiveTimer > 0;
   const nearestZombieDistance =
     minimap.zombies.length > 0
       ? Math.min(...minimap.zombies.map((z) => z.distance))
@@ -56,9 +59,11 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
       }`}
       style={{
         backgroundColor: 'rgba(14, 18, 22, 0.82)',
-        borderColor: hasDangerClose
-          ? 'rgba(239, 68, 68, 0.78)'
-          : 'rgba(255, 255, 255, 0.28)',
+        borderColor: uavActive
+          ? 'rgba(34, 211, 238, 0.9)'
+          : hasDangerClose
+            ? 'rgba(239, 68, 68, 0.78)'
+            : 'rgba(255, 255, 255, 0.28)',
       }}
     >
       {/* BGMI-style square satellite tactical map */}
@@ -299,6 +304,43 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
               N
             </text>
 
+            {/* Live UAV Radar Sweep Ring & Rotating Beam when UAV Scorestreak is Active */}
+            {uavActive && (
+              <g data-testid="minimap-uav-sweep">
+                <circle
+                  cx={CENTER}
+                  cy={CENTER}
+                  r={MAP_RADIUS * 0.52}
+                  fill="none"
+                  stroke="rgba(34, 211, 238, 0.42)"
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                />
+                <circle
+                  cx={CENTER}
+                  cy={CENTER}
+                  r={MAP_RADIUS * 0.92}
+                  fill="none"
+                  stroke="rgba(34, 211, 238, 0.65)"
+                  strokeWidth="1.2"
+                />
+                <g transform={`rotate(${((uavActiveTimer * 180) % 360).toFixed(1)} ${CENTER} ${CENTER})`}>
+                  <path
+                    d={`M ${CENTER} ${CENTER} L ${CENTER} ${CENTER - MAP_RADIUS} A ${MAP_RADIUS} ${MAP_RADIUS} 0 0 1 ${CENTER + MAP_RADIUS * 0.55} ${CENTER - MAP_RADIUS * 0.83} Z`}
+                    fill="rgba(34, 211, 238, 0.22)"
+                  />
+                  <line
+                    x1={CENTER}
+                    y1={CENTER}
+                    x2={CENTER}
+                    y2={CENTER - MAP_RADIUS}
+                    stroke="#22d3ee"
+                    strokeWidth="1.5"
+                  />
+                </g>
+              </g>
+            )}
+
             {/* BGMI-style Player Position & Heading Marker (centered, pointing straight up) */}
             <g data-testid="minimap-player-marker">
               <polygon
@@ -311,6 +353,14 @@ export const TacticalMinimap: React.FC<TacticalMinimapProps> = ({
             </g>
           </g>
         </svg>
+        {uavActive && (
+          <div
+            data-testid="minimap-uav-badge"
+            className="absolute top-1 left-1 px-1 py-0.5 bg-cyan-950/90 border border-cyan-400/75 font-hud-mono text-[8px] font-extrabold text-cyan-200 leading-none"
+          >
+            UAV {Math.ceil(uavActiveTimer)}s
+          </div>
+        )}
       </div>
 
       {/* BGMI-style compact alert / wave / TDM score readout footer directly beneath square minimap */}
